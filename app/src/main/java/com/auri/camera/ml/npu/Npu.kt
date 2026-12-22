@@ -53,12 +53,16 @@ internal enum class NpuVendor(val label: String, private val makers: List<String
     }
 }
 
-/** Ways to a neural processor, in the order they are tried. */
-internal enum class NpuRoute(val label: String, val suffix: String) {
+/** Ways past the processor, in the order they are tried. [needsFile]: runs the network in LiteRT's format. */
+internal enum class NpuRoute(val label: String, val suffix: String, val needsFile: Boolean = true, val isGpu: Boolean = false) {
     /** The chip maker's own library through LiteRT. */
     LITERT("LiteRT", ""),
     /** Android's Neural Networks API with whatever driver the phone brings. */
-    NNAPI("NNAPI", "-nnapi")
+    NNAPI("NNAPI", "-nnapi", needsFile = false),
+    /** For depth; the night network has a GPU version of its own ([com.auri.camera.night.NightGpuNetwork]). */
+    GPU("GPU, 16-bit", "-gpu", isGpu = true),
+    /** Slower; for GPUs that get the depth wrong with 16 bits. */
+    GPU_EXACT("GPU, 32-bit", "-gpu32", isGpu = true)
 }
 
 /** A network that can move to the NPU. */
@@ -98,12 +102,18 @@ internal object Npu {
     /** Tests turn it on for the sample drivers of the emulator. */
     internal var nnapi = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
+    /** Tests turn it off: the emulator's GPU is this computer's processor. */
+    internal var gpu = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+
     fun routes(context: Context, network: NpuNetwork): List<NpuRoute> = buildList {
         if (simulated != null || NpuVendor.of(context) != null) add(NpuRoute.LITERT)
         if (nnapi && network == NpuNetwork.NIGHT) add(NpuRoute.NNAPI)
+        if (gpu && network == NpuNetwork.DEPTH) addAll(listOf(NpuRoute.GPU, NpuRoute.GPU_EXACT))
     }
 
-    fun isPresent(context: Context) = NpuNetwork.entries.any { routes(context, it).isNotEmpty() }
+    /** Whether there is anything but the processor to try. */
+    fun hasRoutes(context: Context) = NpuNetwork.entries.any { routes(context, it).isNotEmpty() }
+    private fun isPresent(context: Context) = NpuNetwork.entries.any { n -> routes(context, n).any { !it.isGpu } }
 
     /** The first route that proved itself. */
     private fun chosen(context: Context, network: NpuNetwork) =
@@ -125,6 +135,7 @@ internal object Npu {
             simulated?.invoke(it) ?: LiteRtModel.onNpu(context, checkNotNull(NpuVendor.of(context)), it, cache(context))
         }
         NpuRoute.NNAPI -> NnapiModel(context)
+        NpuRoute.GPU, NpuRoute.GPU_EXACT -> LiteRtModel.onGpu(file(context, network), route == NpuRoute.GPU_EXACT, cache(context))
     }
 
     private fun folder(context: Context) = File(context.noBackupFilesDir, "npu")
@@ -162,12 +173,12 @@ internal object Npu {
     /** `null` when the NPU is not to be used. Whoever gets a session must [Session.close] it. */
     fun open(context: Context, network: NpuNetwork): Session? {
         val route = chosen(context, network) ?: return null
-        if (route == NpuRoute.LITERT && !file(context, network).exists()) return null
+        if (route.needsFile && !file(context, network).exists()) return null
         val trial = trial(context, network, route)
         return try {
             trial.begin()
             val model = load(context, network, route)
-            Session(context, network, trial, model)
+            Session(context, network, route, trial, model)
         } catch (e: Throwable) {
             reject(context, network, trial, e)
             null
@@ -182,7 +193,8 @@ internal object Npu {
     }
 
     class Session internal constructor(
-        private val context: Context, private val network: NpuNetwork, private val trial: GpuTrial, private val model: NpuModel
+        private val context: Context, private val network: NpuNetwork, val route: NpuRoute, private val trial: GpuTrial,
+        private val model: NpuModel
     ) : AutoCloseable {
         /** Milliseconds of one run during the trial. */
         val millis get() = trial.millis
@@ -233,21 +245,27 @@ internal object Npu {
         val gpu = if (network == NpuNetwork.NIGHT) NightNeuralDenoiser.gpuReport(context) else null
         val runsOn = when {
             // The night network may still prefer a GPU that was measured faster
-            route != null -> "NPU through ${route.label}"
+            route != null -> if (route.isGpu) route.label else "NPU through ${route.label}"
             gpu?.isUsed == true -> "GPU"
             gpu != null && !gpu.isTested -> "GPU if it passes its test at the first Night photo, otherwise processor"
             else -> "processor (ONNX Runtime)"
         }
-        val npu = when {
-            route != null -> "in use"
-            routes(context, network).isEmpty() -> "not possible on this phone"
-            untried(context, network) != null -> "not tested yet, starts by itself while the camera is open"
-            else -> "tested and not used"
+        fun state(routes: List<NpuRoute>): String {
+            val verdicts = routes.map { trial(context, network, it).verdict }
+            return when {
+                routes.isEmpty() -> "not possible on this phone"
+                route in routes -> "in use"
+                route != null && GpuTrial.Verdict.REJECTED !in verdicts -> "not tested, a better way was found"
+                GpuTrial.Verdict.UNKNOWN in verdicts -> "not tested yet, starts by itself while the camera is open"
+                else -> "tested and not used"
+            }
         }
+        val (gpuRoutes, npuRoutes) = routes(context, network).partition { it.isGpu }
         return buildString {
             append("${network.label}: runs on $runsOn")
-            append("\n  NPU: $npu").append(remarkOn(context, network)?.let { " · $it" }.orEmpty())
-            append("\n  GPU: ").append(gpu?.text ?: "no version of this network for it")
+            append("\n  NPU: ").append(state(npuRoutes))
+            append("\n  GPU: ").append(gpu?.text ?: state(gpuRoutes))
+            append("\n  Tests: ").append(remarkOn(context, network) ?: "none so far")
             append("\n  Last used: ").append(lastUse(context, network) ?: "not yet")
         }
     }

@@ -51,6 +51,23 @@ internal class LiteRtModel private constructor(private val environment: Environm
             }
         }
 
+        /** On the GPU, through OpenCL where the phone has it, else OpenGL. The compiled programs stay in [cache]. */
+        fun onGpu(file: File, exact: Boolean, cache: File): LiteRtModel {
+            cache.mkdirs()
+            val options = CompiledModel.Options(Accelerator.GPU, Accelerator.CPU)
+            options.gpuOptions = CompiledModel.GpuOptions(
+                precision = if (exact) CompiledModel.GpuOptions.Precision.FP32 else CompiledModel.GpuOptions.Precision.FP16,
+                // The viewfinder draws on the same GPU and goes first
+                priority = CompiledModel.GpuOptions.Priority.LOW,
+                serializationDir = cache.path,
+                modelCacheKey = file.nameWithoutExtension + if (exact) "-32" else "-16",
+                serializeProgramCache = true
+            )
+            return open(Environment.create(), file, options) { environment ->
+                check(Accelerator.GPU in environment.getAvailableAccelerators()) { "LiteRT found no GPU" }
+            }
+        }
+
         /** On the processor, to check a converted network anywhere. */
         fun onCpu(file: File): LiteRtModel = open(Environment.create(), file, CompiledModel.Options.CPU) {}
 

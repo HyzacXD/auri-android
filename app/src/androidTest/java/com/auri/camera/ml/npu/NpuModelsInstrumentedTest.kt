@@ -45,6 +45,7 @@ class NpuModelsInstrumentedTest {
     fun clean() {
         Npu.simulated = null
         Npu.nnapi = false
+        Npu.gpu = false
         dir.deleteRecursively()
         state.deleteRecursively()
     }
@@ -151,6 +152,23 @@ class NpuModelsInstrumentedTest {
         }
         assertTrue("never started", seen)
         assertFalse("still there", alive())
+    }
+
+    /** Depth goes to the GPU only when the NPU did not work out, and whatever the GPU does, a verdict and a reason come out. */
+    @Test
+    fun depthTriesTheGpuAfterTheNpu() {
+        Npu.gpu = true
+        Npu.simulated = { throw UnsatisfiedLinkError("no driver") }
+        assertEquals(listOf(NpuRoute.LITERT, NpuRoute.GPU, NpuRoute.GPU_EXACT), Npu.routes(context, NpuNetwork.DEPTH))
+        assertEquals("the night network has its own", listOf(NpuRoute.LITERT), Npu.routes(context, NpuNetwork.NIGHT))
+        NpuTrialService.attempt(context, NpuNetwork.DEPTH)
+        assertNull(Npu.untried(context, NpuNetwork.DEPTH))
+        val report = Npu.report(context)
+        Log.i("AuriNpu", "[TEST] $report")
+        assertTrue(report, "no driver" in report && "GPU, 16-bit" in report)
+
+        Npu.trial(context, NpuNetwork.DEPTH, NpuRoute.GPU).decide(GpuTrial.Verdict.FAST, 30f)
+        assertTrue("Depth: runs on GPU, 16-bit" in Npu.report(context))
     }
 
     /** A driver that crashes takes only the trial's process along, and the settings tell what happened. */

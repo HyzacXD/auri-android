@@ -57,9 +57,11 @@ class NpuTrialService : Service() {
 
         /** Call it while the app is on screen and has nothing urgent to do. */
         fun startIfNeeded(context: Context) {
-            if (!Npu.isPresent(context)) return
+            if (!Npu.hasRoutes(context)) return
             // Two trials that never ended: the crash also kept the file from being deleted
-            for (n in NpuNetwork.entries) if (Npu.trial(context, n).verdict == GpuTrial.Verdict.REJECTED) Npu.file(context, n).delete()
+            for (n in NpuNetwork.entries) {
+                if (Npu.routes(context, n).all { Npu.trial(context, n, it).verdict == GpuTrial.Verdict.REJECTED }) Npu.file(context, n).delete()
+            }
             if (NpuNetwork.entries.all { Npu.untried(context, it) == null }) return
             try {
                 context.startService(Intent(context, NpuTrialService::class.java))
@@ -89,7 +91,7 @@ class NpuTrialService : Service() {
                 file.parentFile?.listFiles { f -> f.name.startsWith(network.name.lowercase() + "-") && f.name.endsWith(".tflite") && f != file }?.forEach { it.delete() }
                 // Preparing leaves the camera its share; measuring must be fair to both sides
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                if (route == NpuRoute.LITERT && !file.exists()) network.write(context, file)
+                if (route.needsFile && !file.exists()) network.write(context, file)
                 stage("preparing it for the chip")
                 var start = System.nanoTime()
                 val input = sample(network)
@@ -98,7 +100,7 @@ class NpuTrialService : Service() {
                 var whole = false
                 val got = Npu.load(context, network, route).use { model ->
                     load = millis(start)
-                    stage("running on the NPU")
+                    stage("first run")
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
                     whole = model.isWholeOnNpu
                     model.run(input).also { npu = (0..2).minOf { start = System.nanoTime(); model.run(input); millis(start) } }

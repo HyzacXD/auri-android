@@ -45,7 +45,7 @@ internal class NpuDepthModel(private val context: Context, private val other: De
             val x = FloatArray(argb.size * 3)
             for (i in argb.indices) for (c in 0..2) x[3 * i + c] = ((argb[i] shr (16 - 8 * c) and 255) / 255f - MEAN[c]) / DEVIATION[c]
             val out = npu.run(x)
-            if (out != null && out.size == argb.size && out.all { it.isFinite() }) return ApertureDepthMap(width, height, out).also { done("NPU") }
+            if (out != null && out.size == argb.size && out.all { it.isFinite() }) return ApertureDepthMap(width, height, out).also { done(if (npu.route.isGpu) npu.route.label else "NPU") }
             if (out != null) npu.reject("no depth in the result")
             this.npu = null
         }

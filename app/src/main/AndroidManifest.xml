@@ -87,5 +87,10 @@
             android:name=".ml.npu.NpuTrialService"
             android:exported="false"
             android:process=":npu" />
+
+        <!-- Depth network on the GPU: since Android 12 a phone's OpenCL is only visible to apps that name it -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
     </application>
 </manifest>

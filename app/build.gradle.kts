@@ -132,6 +132,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     // Neural processors: LiteRT with the plugins that compile a model on the phone itself
     implementation("com.google.ai.edge.litert:litert:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.5.0")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.5.0")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0")
     // Qualcomm's own runtime makes the app some 65 MB larger: only for the Snapdragon release

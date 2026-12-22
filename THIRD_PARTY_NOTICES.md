@@ -18,7 +18,7 @@ The Virtual Aperture's depth model (`leica_engine/depth/model_fp16.onnx`), https
 
 ## LiteRT
 
-Networks on neural processors (`com.google.ai.edge.litert:litert`, `litert-npu-runtime-mediatek`, `litert-npu-runtime-qualcomm`), https://github.com/google-ai-edge/LiteRT. Apache License 2.0.
+Networks on neural processors and GPUs (`com.google.ai.edge.litert:litert`, `litert-gpu`, `litert-npu-runtime-mediatek`, `litert-npu-runtime-qualcomm`), https://github.com/google-ai-edge/LiteRT. Apache License 2.0.
 
 ## AndroidX, Jetpack Compose, Material Icons, Kotlin, kotlinx.coroutines, kotlinx.serialization
 
