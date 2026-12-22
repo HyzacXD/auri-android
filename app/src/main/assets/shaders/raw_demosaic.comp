@@ -1,0 +1,165 @@
+#version 310 es
+// Stage 2 Edge-Directed Gradient-Corrected Demosaic (Directional Hamilton-Adams + Malvar-He-Cutler
+// isotropic limit + diagonal edge-directed color-difference R/B interpolation).
+// Runs in a single shared-memory compute pass (22x22 raw + 18x18 green = 3.2 KB shared memory).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uBayer;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uRgbOut;
+
+uniform ivec2 uSize;
+uniform int uCfa;          // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+uniform int uStripYOffset; // Even row offset for strip parity
+
+shared float sRaw[22][22];
+shared float sG[18][18];
+
+// Maps CFA 2x2 position -> demosaic site (0=R, 1=Gr on R-row, 2=Gb on B-row, 3=B)
+int bayerSite(int cfa, int x, int y) {
+    int pos = ((y & 1) << 1) | (x & 1);
+    if (cfa == 0) { // RGGB
+        return pos;
+    } else if (cfa == 1) { // GRBG
+        if (pos == 0) return 1;
+        if (pos == 1) return 0;
+        if (pos == 2) return 3;
+        return 2;
+    } else if (cfa == 2) { // GBRG
+        if (pos == 0) return 2;
+        if (pos == 1) return 3;
+        if (pos == 2) return 0;
+        return 1;
+    } else { // BGGR
+        if (pos == 0) return 3;
+        if (pos == 1) return 2;
+        if (pos == 2) return 1;
+        return 0;
+    }
+}
+
+// Mirror-even boundary clamp preserving Bayer CFA parity at image borders
+int mirrorParity(int v, int n) {
+    if (v < 0) v = -v;
+    if (v >= n) v = 2 * (n - 1) - v;
+    return clamp(v, 0, n - 1);
+}
+
+void main() {
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * 16;
+    int flatIdx = lid.y * 16 + lid.x;
+
+    // Step 1: Cooperatively load 22x22 = 484 Bayer pixels (radius 3 halo around 16x16 tile)
+    for (int idx = flatIdx; idx < 484; idx += 256) {
+        int sy = idx / 22;
+        int sx = idx - sy * 22;
+        int gx = mirrorParity(tileOrigin.x + sx - 3, uSize.x);
+        int gy = mirrorParity(tileOrigin.y + sy - 3, uSize.y);
+        sRaw[sy][sx] = texelFetch(uBayer, ivec2(gx, gy), 0).r;
+    }
+    barrier();
+
+    // Step 2: Reconstruct edge-directed green into 18x18 = 324 shared grid (radius 1 halo)
+    for (int idx = flatIdx; idx < 324; idx += 256) {
+        int gy = idx / 18;
+        int gx = idx - gy * 18;
+        int rx = gx + 2; // sRaw index corresponding to sG[gy][gx]
+        int ry = gy + 2;
+        int fullX = tileOrigin.x + gx - 1;
+        int fullY = tileOrigin.y + gy - 1 + uStripYOffset;
+        int site = bayerSite(uCfa, fullX, fullY);
+
+        if (site == 1 || site == 2) {
+            sG[gy][gx] = sRaw[ry][rx];
+        } else {
+            float c0 = sRaw[ry][rx];
+            float l1 = sRaw[ry][rx - 1];
+            float r1 = sRaw[ry][rx + 1];
+            float u1 = sRaw[ry - 1][rx];
+            float d1 = sRaw[ry + 1][rx];
+            float l2 = sRaw[ry][rx - 2];
+            float r2 = sRaw[ry][rx + 2];
+            float u2 = sRaw[ry - 2][rx];
+            float d2 = sRaw[ry + 2][rx];
+
+            float gE = r1 + 0.5 * (c0 - r2);
+            float gW = l1 + 0.5 * (c0 - l2);
+            float gN = u1 + 0.5 * (c0 - u2);
+            float gS = d1 + 0.5 * (c0 - d2);
+
+            float dE = abs(c0 - r2) + 0.5 * min(abs(r1 - sRaw[ry - 1][rx + 2]), abs(r1 - sRaw[ry + 1][rx + 2]));
+            float dW = abs(c0 - l2) + 0.5 * min(abs(l1 - sRaw[ry - 1][rx - 2]), abs(l1 - sRaw[ry + 1][rx - 2]));
+            float dN = abs(c0 - u2) + 0.5 * min(abs(u1 - sRaw[ry - 2][rx - 1]), abs(u1 - sRaw[ry - 2][rx + 1]));
+            float dS = abs(c0 - d2) + 0.5 * min(abs(d1 - sRaw[ry + 2][rx - 1]), abs(d1 - sRaw[ry + 2][rx + 1]));
+
+            float wE = 1.0 / (dE * dE * dE + 1.0e-7);
+            float wW = 1.0 / (dW * dW * dW + 1.0e-7);
+            float wN = 1.0 / (dN * dN * dN + 1.0e-7);
+            float wS = 1.0 / (dS * dS * dS + 1.0e-7);
+            float g = (wE * gE + wW * gW + wN * gN + wS * gS) / (wE + wW + wN + wS);
+            sG[gy][gx] = g;
+        }
+    }
+    barrier();
+
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    int rx = lid.x + 3;
+    int ry = lid.y + 3;
+    int gx = lid.x + 1;
+    int gy = lid.y + 1;
+    int site = bayerSite(uCfa, gid.x, gid.y + uStripYOffset);
+
+    float g = sG[gy][gx];
+    float r = g;
+    float b = g;
+
+    if (site == 1) {
+        // Gr: R left/right, B up/down
+        r = g + 0.5 * ((sRaw[ry][rx - 1] - sG[gy][gx - 1]) + (sRaw[ry][rx + 1] - sG[gy][gx + 1]));
+        b = g + 0.5 * ((sRaw[ry - 1][rx] - sG[gy - 1][gx]) + (sRaw[ry + 1][rx] - sG[gy + 1][gx]));
+    } else if (site == 2) {
+        // Gb: B left/right, R up/down
+        b = g + 0.5 * ((sRaw[ry][rx - 1] - sG[gy][gx - 1]) + (sRaw[ry][rx + 1] - sG[gy][gx + 1]));
+        r = g + 0.5 * ((sRaw[ry - 1][rx] - sG[gy - 1][gx]) + (sRaw[ry + 1][rx] - sG[gy + 1][gx]));
+    } else {
+        // R or B: diagonal edge-directed color-difference interpolation for opposite primary
+        float sNW = sRaw[ry - 1][rx - 1];
+        float sNE = sRaw[ry - 1][rx + 1];
+        float sSW = sRaw[ry + 1][rx - 1];
+        float sSE = sRaw[ry + 1][rx + 1];
+
+        float gNW = sG[gy - 1][gx - 1];
+        float gNE = sG[gy - 1][gx + 1];
+        float gSW = sG[gy + 1][gx - 1];
+        float gSE = sG[gy + 1][gx + 1];
+
+        float dNWSE = abs(sNW - sSE) + abs(gNW - gSE);
+        float dNESW = abs(sNE - sSW) + abs(gNE - gSW);
+        float cdNWSE = 0.5 * ((sNW - gNW) + (sSE - gSE));
+        float cdNESW = 0.5 * ((sNE - gNE) + (sSW - gSW));
+
+        float w1 = 1.0 / (dNWSE * dNWSE + 1.0e-7);
+        float w2 = 1.0 / (dNESW * dNESW + 1.0e-7);
+        float opp = g + (w1 * cdNWSE + w2 * cdNESW) / (w1 + w2);
+
+        if (site == 0) {
+            r = sRaw[ry][rx];
+            b = opp;
+        } else {
+            b = sRaw[ry][rx];
+            r = opp;
+        }
+    }
+
+    // Preserve signed linear values (RGBA16F) so dark zero-mean noise stays unbiased in nightRaw
+    imageStore(uRgbOut, gid, vec4(r, g, b, 1.0));
+}

@@ -1,0 +1,77 @@
+#version 310 es
+// Non-local means on luma: 7x7 search, 3x3 patches, compared as sqrt(Y + 0.012) where noise is nearly even.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uFullSize;  // size of the whole photo
+uniform int uY0;          // photo row of the first row held here
+uniform float uH2;
+uniform float uImpulse;
+
+const int EDGE = 24;  // 16 + 2 * (3 + 1)
+shared float tile[EDGE * EDGE];
+
+float cornerMask(ivec2 gid) {
+    vec2 d = ((vec2(gid + ivec2(0, uY0)) + 0.5) / vec2(uFullSize) - 0.5) * 2.0;
+    return smoothstep(0.20, 0.92, clamp(dot(d, d) * 0.5, 0.0, 1.0));
+}
+
+vec4 at(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(4);
+    for (int i = int(gl_LocalInvocationIndex); i < EDGE * EDGE; i += 256) {
+        tile[i] = sqrt(max(at(origin + ivec2(i % EDGE, i / EDGE)).x, 0.0) + 0.012);
+    }
+    memoryBarrierShared();
+    barrier();
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec4 c = at(gid);
+    int mid = (int(gl_LocalInvocationID.y) + 4) * EDGE + int(gl_LocalInvocationID.x) + 4;
+    float shadow = 1.0 - smoothstep(0.03, 0.34, c.x);
+    float h2 = uH2 * (1.0 + 1.30 * cornerMask(gid)) * (1.0 + 0.95 * shadow);
+    float k = 1.0 / max(9.0 * h2, 1e-6);
+    float sum = 0.0;
+    float ws = 0.0;
+    float best = 0.0;
+    for (int dy = -3; dy <= 3; dy++) {
+        for (int dx = -3; dx <= 3; dx++) {
+            if (dx == 0 && dy == 0) {
+                continue;
+            }
+            int other = mid + dy * EDGE + dx;
+            float dist = 0.0;
+            for (int py = -EDGE; py <= EDGE; py += EDGE) {
+                for (int px = -1; px <= 1; px++) {
+                    float d = tile[mid + py + px] - tile[other + py + px];
+                    dist += d * d;
+                }
+            }
+            float w = exp(-(dist * k + float(dx * dx + dy * dy) * 0.025));
+            best = max(best, w);
+            sum += tile[other] * w;
+            ws += w;
+        }
+    }
+    // The pixel itself counts no more than its best match, which removes single hot pixels
+    float own = max(best, 0.14);
+    float u = (sum + tile[mid] * own) / max(ws + own, 1e-5);
+    float y = mix(max(0.0, u * u - 0.012), c.x, c.w);
+
+    vec2 around = 0.25 * (at(gid + ivec2(-1, 0)).yz + at(gid + ivec2(1, 0)).yz + at(gid + ivec2(0, -1)).yz + at(gid + ivec2(0, 1)).yz);
+    float impulse = smoothstep(uImpulse, uImpulse * 2.2, length(c.yz - around)) * (1.0 - c.w);
+    imageStore(uOut, gid, vec4(y, mix(c.yz, around, impulse * 0.85), c.w));
+}

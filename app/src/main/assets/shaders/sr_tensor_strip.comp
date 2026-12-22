@@ -1,0 +1,52 @@
+#version 310 es
+// Smoothed structure tensor of the anchor (sRGB luma), one strip at a time (SuperResCore.swift).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uAnchor;  // sRGB rows from uAnchorTexY0 on
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uAnchorY0;     // anchor row of output row 0
+uniform int uAnchorTexY0;
+uniform int uAnchorHeight; // full
+
+float luma(int x, int y) {
+    x = clamp(x, 0, textureSize(uAnchor, 0).x - 1);
+    y = clamp(y, 0, uAnchorHeight - 1) - uAnchorTexY0;
+    return dot(texelFetch(uAnchor, ivec2(x, y), 0).rgb, vec3(0.299, 0.587, 0.114));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    int cx = gid.x;
+    int cy = gid.y + uAnchorY0;
+    float l[25];
+    for (int j = 0; j < 5; j++) {
+        for (int i = 0; i < 5; i++) {
+            l[j * 5 + i] = luma(cx + i - 2, cy + j - 2);
+        }
+    }
+    float xx = 0.0;
+    float xy = 0.0;
+    float yy = 0.0;
+    for (int j = 1; j < 4; j++) {
+        for (int i = 1; i < 4; i++) {
+            int k = j * 5 + i;
+            float gx = (l[k - 4] - l[k - 6] + 2.0 * (l[k + 1] - l[k - 1]) + l[k + 6] - l[k + 4]) * 0.125;
+            float gy = (l[k + 4] - l[k - 6] + 2.0 * (l[k + 5] - l[k - 5]) + l[k + 6] - l[k - 4]) * 0.125;
+            float w = (i == 2 ? 2.0 : 1.0) * (j == 2 ? 2.0 : 1.0) / 16.0;
+            xx += w * gx * gx;
+            xy += w * gx * gy;
+            yy += w * gy * gy;
+        }
+    }
+    imageStore(uOut, gid, vec4(xx, xy, yy, 0.0));
+}

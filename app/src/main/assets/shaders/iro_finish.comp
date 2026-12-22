@@ -1,0 +1,49 @@
+#version 310 es
+// Back to RGB: a little detail where it stands clear of the noise, and no colour in the deepest shadows.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uFullSize;  // size of the whole photo
+uniform int uY0;          // photo row of the first row held here
+uniform float uDetail;
+uniform float uDetailGate;
+uniform float uDesatCeiling;
+uniform float uCornerDesat;
+
+float cornerMask(ivec2 gid) {
+    vec2 d = ((vec2(gid + ivec2(0, uY0)) + 0.5) / vec2(uFullSize) - 0.5) * 2.0;
+    return smoothstep(0.20, 0.92, clamp(dot(d, d) * 0.5, 0.0, 1.0));
+}
+
+vec4 at(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec3 c = at(gid).xyz;
+    if (uDetail > 0.005 && c.x > 0.05) {
+        float blur = 0.25 * (at(gid + ivec2(-1, 0)).x + at(gid + ivec2(1, 0)).x + at(gid + ivec2(0, -1)).x + at(gid + ivec2(0, 1)).x);
+        float hp = c.x - blur;
+        float gate = smoothstep(uDetailGate, uDetailGate * 3.2, abs(hp));
+        float range = smoothstep(0.05, 0.24, c.x) * (1.0 - smoothstep(0.86, 0.98, c.x));
+        c.x = clamp(c.x + hp * (uDetail * gate * range), 0.0, 1.0);
+    }
+    float trust = smoothstep(0.008, max(0.03, uDesatCeiling + uCornerDesat * cornerMask(gid)), c.x);
+    // Neon stays coloured on a dark background
+    float neon = smoothstep(0.11, 0.24, length(c.yz));
+    c.yz *= max(trust, neon);
+    float t = c.x - c.z;
+    imageStore(uOut, gid, vec4(clamp(vec3(t + c.y, c.x + c.z, t - c.y), 0.0, 1.0), 1.0));
+}

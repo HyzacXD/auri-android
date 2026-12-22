@@ -1,0 +1,94 @@
+#version 310 es
+// Moving Crowd: a mean of everything, and a second one that people walking through never enter.
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(std430, binding = 0) buffer Sums { float sums[]; };  // linear r, g, b
+
+struct Block {
+    float mean;    // running mean and squared deviation of the still pixels
+    float m2;
+    uint frames;
+    uint moving;   // moving pixels so far
+    uint sum;      // this frame: brightness * 256 and number of still pixels
+    uint still;
+};
+layout(std430, binding = 1) buffer Still { uvec2 still[]; };  // r, g | b, weight as half floats
+layout(std430, binding = 2) buffer Blocks { Block blocks[]; };
+uniform int uBlock;
+uniform int uColumns;
+uniform float uThreshold;
+
+uniform mat3 uMap;     // full photo pixel -> frame pixel
+uniform ivec2 uSize;   // size of this strip
+uniform int uY0;       // photo row of its first row
+uniform int uFirst;
+
+vec3 texel(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
+}
+
+// Frame colour rounded to 8 bits; beyond the frame its border repeats
+vec3 frame(ivec2 gid) {
+    vec3 h = uMap * vec3(float(gid.x), float(gid.y + uY0), 1.0);
+    vec2 q = clamp(h.xy / h.z, vec2(-2.0), vec2(textureSize(uSrc, 0) + ivec2(1)));
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - vec2(i);
+    vec3 c = mix(mix(texel(i), texel(i + ivec2(1, 0)), f.x), mix(texel(i + ivec2(0, 1)), texel(i + ivec2(1, 1)), f.x), f.y);
+    return floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+}
+
+vec3 decode(vec3 c) {
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+    int i = gid.y * uSize.x + gid.x;
+    int b = gid.y / uBlock * uColumns + gid.x / uBlock;
+    vec3 s = frame(gid);
+    vec3 c = decode(s);
+    float luma = dot(s, vec3(0.299, 0.587, 0.114)) * 255.0;
+    if (uFirst != 0) {
+        sums[i * 3] = c.r;
+        sums[i * 3 + 1] = c.g;
+        sums[i * 3 + 2] = c.b;
+        still[i] = uvec2(packHalf2x16(c.rg), packHalf2x16(vec2(c.b, 1.0)));
+        atomicAdd(blocks[b].sum, uint(luma * 256.0 + 0.5));
+        atomicAdd(blocks[b].still, 1u);
+        return;
+    }
+    sums[i * 3] += c.r;
+    sums[i * 3 + 1] += c.g;
+    sums[i * 3 + 2] += c.b;
+
+    vec4 old = vec4(unpackHalf2x16(still[i].x), unpackHalf2x16(still[i].y));
+    float refLinear = clamp(dot(old.rgb, LUMA) / max(old.a, 1e-4), 0.0, 1.0);
+    float ref = (refLinear <= 0.0031308 ? 12.92 * refLinear : 1.055 * pow(refLinear, 1.0 / 2.4) - 0.055) * 255.0;
+    uint frames = blocks[b].frames;
+    float sigma = frames >= 2u ? sqrt(max(0.0, blocks[b].m2 / float(frames - 1u))) : 0.0;
+    float limit = max(uThreshold, 1.5 * sigma);
+    float diff = abs(luma - ref);
+    if (diff > limit) {
+        atomicAdd(blocks[b].moving, 1u);
+        return;
+    }
+    atomicAdd(blocks[b].sum, uint(luma * 256.0 + 0.5));
+    atomicAdd(blocks[b].still, 1u);
+    float u = diff / limit;
+    // Forgets slowly, so that the background may follow a changing sky
+    if (old.a > 16.0) {
+        old *= 0.94;
+    }
+    old += vec4(c, 1.0) * max(0.0, 1.0 - u * u);
+    still[i] = uvec2(packHalf2x16(old.rg), packHalf2x16(old.ba));
+}

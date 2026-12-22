@@ -1,0 +1,69 @@
+#version 310 es
+// Verbatim port of leica_quality_person_finish (LeicaReferenceAndTone.swift):
+// Person-masked skin protection and dimensional subject/background lighting separation.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uOrig;
+layout(binding = 1) uniform highp sampler2D uGrad;
+layout(binding = 2) uniform highp sampler2D uMask;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uSubjectLift;
+uniform float uSkinProtect;
+uniform float uBgDepth;
+
+// Full-image strip coordinates for sampling a full-frame mask
+uniform int uFullWidth;
+uniform int uFullHeight;
+uniform int uOffsetX;
+uniform int uOffsetY;
+
+const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    vec4 orig = texelFetch(uOrig, gid, 0);
+    vec4 grad = texelFetch(uGrad, gid, 0);
+
+    int fullW = (uFullWidth > 0) ? uFullWidth : outSize.x;
+    int fullH = (uFullHeight > 0) ? uFullHeight : outSize.y;
+    ivec2 fullGid = gid + ivec2(uOffsetX, uOffsetY);
+
+    ivec2 maskSize = textureSize(uMask, 0);
+    float rawMask;
+    if (maskSize == outSize && uFullWidth <= 0 && uFullHeight <= 0) {
+        rawMask = texelFetch(uMask, gid, 0).r;
+    } else {
+        vec2 uv = (vec2(fullGid) + 0.5) / vec2(float(fullW), float(fullH));
+        rawMask = texture(uMask, uv).r;
+    }
+    float pMask = clamp(rawMask, 0.0, 1.0);
+
+    // Detect skin tones inside the person mask
+    vec3 o = orig.rgb;
+    float rg = o.g / max(o.r, 1e-5);
+    float skin = smoothstep(0.32, 0.58, rg) * (1.0 - smoothstep(0.88, 1.0, rg))
+               * step(o.b, o.g) * step(o.g, o.r);
+
+    float protect = pMask * skin * uSkinProtect;
+    vec3 c = mix(grad.rgb, o, protect);
+
+    // Dimensional key light: midtone fill on subject (+subjectLift) & background separation (-bgDepth)
+    float y = dot(c, LUMA_W);
+    float midWindow = smoothstep(0.05, 0.25, y) * (1.0 - smoothstep(0.70, 0.96, y));
+    float subjectGain = 1.0 + uSubjectLift * pMask * midWindow;
+    float bgGain = 1.0 - uBgDepth * (1.0 - pMask) * smoothstep(0.10, 0.55, y);
+    c *= subjectGain * bgGain;
+
+    imageStore(uOut, gid, vec4(clamp(c, vec3(0.0), vec3(1.0)), grad.a));
+}

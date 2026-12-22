@@ -1,0 +1,110 @@
+#version 310 es
+// Unpacks RAW16 (RAW_SENSOR), RAW10 (MIPI 4px/5B) or RAW12 (MIPI 2px/3B) from an SSBO
+// respecting rowStride and activeArray into:
+//   - uPlanes (quadW x quadH, rgba32f): normalized signed linear 2x2 Bayer quad (P0, P1, P2, P3)
+//   - uLumaL0 (quadW x quadH, rgba16f): exposure-equalized 2x2-averaged luma plane for alignment
+precision highp float;
+precision highp int;
+precision highp image2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uPlanes;
+layout(rgba16f, binding = 1) writeonly uniform highp image2D uLumaL0;
+
+layout(std430, binding = 0) readonly buffer RawBytes {
+    uint words[];
+} uRaw;
+
+layout(std430, binding = 1) readonly buffer LinTable {
+    float values[];
+} uLin;
+
+layout(std430, binding = 2) readonly buffer BlackDelta {
+    float values[];
+} uDelta;
+
+uniform ivec2 uQuadSize;
+uniform ivec2 uActiveOrigin; // (activeLeft, activeTopRelativeToSlice)
+uniform int uRowStride;
+uniform int uFormat;         // 0 = RAW16, 1 = RAW10, 2 = RAW12
+uniform int uBigEndian;      // 0 = LE, 1 = BE (RAW16 only)
+uniform vec4 uBlack;         // Black level in CFA 2x2 order at activeOrigin
+uniform float uWhite;
+uniform int uLinTableSize;   // 0 = disabled
+uniform int uDeltaHSize;     // 0 = disabled
+uniform int uDeltaVSize;     // 0 = disabled
+uniform int uDeltaVOffset;   // active row offset of this slice for deltaV lookup
+uniform float uEvScale;
+uniform int uEmitLuma;       // 1 for burst merge (writes uLumaL0), 0 for single frame (saves 2 B/px)
+
+uint readByte(int byteOff) {
+    uint w = uRaw.words[byteOff >> 2];
+    uint shift = uint((byteOff & 3) * 8);
+    return (w >> shift) & 0xFFu;
+}
+
+int readRawDn(int x, int y) {
+    int rowOff = y * uRowStride;
+    if (uFormat == 0) {
+        int off = rowOff + x * 2;
+        uint b0 = readByte(off);
+        uint b1 = readByte(off + 1);
+        return int(uBigEndian != 0 ? ((b0 << 8u) | b1) : (b0 | (b1 << 8u)));
+    } else if (uFormat == 1) {
+        int group = x >> 2;
+        int idx = x & 3;
+        int off = rowOff + group * 5;
+        uint msb = readByte(off + idx);
+        uint lsbByte = readByte(off + 4);
+        uint lsb = (lsbByte >> uint(idx * 2)) & 0x03u;
+        return int((msb << 2u) | lsb);
+    } else {
+        int group = x >> 1;
+        int idx = x & 1;
+        int off = rowOff + group * 3;
+        uint msb = readByte(off + idx);
+        uint lsbByte = readByte(off + 2);
+        uint lsb = (lsbByte >> uint(idx * 4)) & 0x0Fu;
+        return int((msb << 4u) | lsb);
+    }
+}
+
+float normalizePixel(int ax, int ay, int pos, float blackBase) {
+    int dn = readRawDn(uActiveOrigin.x + ax, uActiveOrigin.y + ay);
+    float val = float(dn);
+    if (uLinTableSize > 0) {
+        int idx = clamp(dn, 0, uLinTableSize - 1);
+        val = uLin.values[idx];
+    }
+    float bl = blackBase;
+    if (uDeltaHSize > 0) {
+        bl += uDelta.values[clamp(ax, 0, uDeltaHSize - 1)];
+    }
+    if (uDeltaVSize > 0) {
+        int vy = clamp(ay + uDeltaVOffset, 0, uDeltaVSize - 1);
+        bl += uDelta.values[uDeltaHSize + vy];
+    }
+    float denom = max(1.0, uWhite - bl);
+    return (val - bl) / denom;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uQuadSize.x || gid.y >= uQuadSize.y) {
+        return;
+    }
+    int ax = gid.x * 2;
+    int ay = gid.y * 2;
+    float p0 = normalizePixel(ax,     ay,     0, uBlack.x);
+    float p1 = normalizePixel(ax + 1, ay,     1, uBlack.y);
+    float p2 = normalizePixel(ax,     ay + 1, 2, uBlack.z);
+    float p3 = normalizePixel(ax + 1, ay + 1, 3, uBlack.w);
+
+    imageStore(uPlanes, gid, vec4(p0, p1, p2, p3));
+
+    if (uEmitLuma != 0) {
+        float luma = 0.25 * (p0 + p1 + p2 + p3) * uEvScale;
+        imageStore(uLumaL0, gid, vec4(luma, luma, luma, 1.0));
+    }
+}

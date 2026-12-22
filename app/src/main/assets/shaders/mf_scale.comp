@@ -1,0 +1,59 @@
+#version 310 es
+// CILanczosScaleTransform for some rows of a picture: Lanczos-3, support widened when shrinking, edges repeated.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uSrcSize;
+uniform int uSrcY0;
+uniform int uOutY0;
+uniform float uScale;
+uniform int uQuantize;
+
+float lanczos3(float x) {
+    float ax = abs(x);
+    if (ax < 1.0e-5) {
+        return 1.0;
+    }
+    if (ax >= 3.0) {
+        return 0.0;
+    }
+    float p = 3.14159265358979 * x;
+    return 3.0 * sin(p) * sin(p / 3.0) / (p * p);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    float narrow = min(uScale, 1.0);
+    float support = 3.0 / narrow;
+    vec2 centre = (vec2(gid + ivec2(0, uOutY0)) + 0.5) / uScale - 0.5;
+    ivec2 a = ivec2(ceil(centre - support));
+    ivec2 b = ivec2(floor(centre + support));
+    int rows = textureSize(uSrc, 0).y;
+    vec4 sum = vec4(0.0);
+    float ws = 0.0;
+    for (int y = a.y; y <= b.y; y++) {
+        float wy = lanczos3((float(y) - centre.y) * narrow);
+        int sy = clamp(clamp(y, 0, uSrcSize.y - 1) - uSrcY0, 0, rows - 1);
+        for (int x = a.x; x <= b.x; x++) {
+            float w = wy * lanczos3((float(x) - centre.x) * narrow);
+            sum += texelFetch(uSrc, ivec2(clamp(x, 0, uSrcSize.x - 1), sy), 0) * w;
+            ws += w;
+        }
+    }
+    vec4 c = sum / ws;
+    if (uQuantize != 0) {
+        c = floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+    }
+    imageStore(uOut, gid, c);
+}

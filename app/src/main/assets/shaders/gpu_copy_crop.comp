@@ -1,0 +1,23 @@
+#version 310 es
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uOffset;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    ivec2 srcSize = textureSize(uSrc, 0);
+    ivec2 coord = clamp(gid + uOffset, ivec2(0), srcSize - ivec2(1));
+    imageStore(uOut, gid, texelFetch(uSrc, coord, 0));
+}

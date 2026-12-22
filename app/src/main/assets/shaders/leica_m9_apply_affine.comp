@@ -1,0 +1,66 @@
+#version 310 es
+// Full-resolution m9_distill.onnx two-stage resized 3x4 affine + residual application.
+// Uses manual half_pixel bilinear texelFetch so RGBA32F grids work without assuming 32F GL_LINEAR.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uGridA0;
+layout(binding = 2) uniform highp sampler2D uGridA1;
+layout(binding = 3) uniform highp sampler2D uGridA2;
+layout(binding = 4) uniform highp sampler2D uResTex;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec2 uTileOrigin;
+uniform vec2 uFullSize;
+
+vec4 sampleBilinearHalfPixel(highp sampler2D tex, vec2 uv) {
+    ivec2 sz = textureSize(tex, 0);
+    vec2 f = uv * vec2(sz) - vec2(0.5);
+    vec2 base = floor(f);
+    vec2 frac = f - base;
+    ivec2 p0 = ivec2(base);
+    ivec2 maxIdx = sz - ivec2(1);
+
+    ivec2 c00 = clamp(p0, ivec2(0), maxIdx);
+    ivec2 c10 = clamp(p0 + ivec2(1, 0), ivec2(0), maxIdx);
+    ivec2 c01 = clamp(p0 + ivec2(0, 1), ivec2(0), maxIdx);
+    ivec2 c11 = clamp(p0 + ivec2(1, 1), ivec2(0), maxIdx);
+
+    vec4 v00 = texelFetch(tex, c00, 0);
+    vec4 v10 = texelFetch(tex, c10, 0);
+    vec4 v01 = texelFetch(tex, c01, 0);
+    vec4 v11 = texelFetch(tex, c11, 0);
+
+    vec4 top = mix(v00, v10, frac.x);
+    vec4 bot = mix(v01, v11, frac.x);
+    return mix(top, bot, frac.y);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    vec2 uv = (uTileOrigin + vec2(gid) + vec2(0.5)) / uFullSize;
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 rgb = px.rgb;
+
+    vec4 row0 = sampleBilinearHalfPixel(uGridA0, uv);
+    vec4 row1 = sampleBilinearHalfPixel(uGridA1, uv);
+    vec4 row2 = sampleBilinearHalfPixel(uGridA2, uv);
+    vec3 res = sampleBilinearHalfPixel(uResTex, uv).rgb;
+
+    float outR = dot(row0.xyz, rgb) + row0.w + res.r;
+    float outG = dot(row1.xyz, rgb) + row1.w + res.g;
+    float outB = dot(row2.xyz, rgb) + row2.w + res.b;
+
+    imageStore(uOut, gid, vec4(clamp(vec3(outR, outG, outB), 0.0, 1.0), px.a));
+}

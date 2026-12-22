@@ -1,0 +1,40 @@
+#version 310 es
+// ApertureShaders.ap_probe: brightest sample and mean luma of every cell, read by ApertureLightMap.detect.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = imageSize(uOut);
+    if (gid.x >= isize.x || gid.y >= isize.y) {
+        return;
+    }
+
+    vec2 size = vec2(isize);
+    vec3 best = vec3(0.0);
+    float bestY = -1.0;
+    float mean = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            vec3 c = textureLod(uSrc, (vec2(gid) + (vec2(float(i), float(j)) + 0.5) * 0.25) / size, 0.0).rgb;
+            float y = luma(c);
+            mean += y;
+            if (y > bestY) {
+                bestY = y;
+                best = c;
+            }
+        }
+    }
+    imageStore(uOut, gid, vec4(best, mean / 16.0));
+}

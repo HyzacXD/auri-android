@@ -1,0 +1,39 @@
+#version 310 es
+// Core Image CISRGBToneCurveToLinear (uDirection == 0) & CILinearToSRGBToneCurve (uDirection == 1):
+// Exact sign-preserving IEC 61966-2-1 sRGB transfer function for extended-range half float.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uDirection; // 0 = sRGB -> Linear, 1 = Linear -> sRGB
+
+float srgbToLin(float v) {
+    float a = abs(v);
+    float m = (a <= 0.04045) ? (a / 12.92) : pow((a + 0.055) / 1.055, 2.4);
+    return v < 0.0 ? -m : m;
+}
+
+float linToSrgb(float v) {
+    float a = abs(v);
+    float m = (a <= 0.0031308) ? (a * 12.92) : (1.055 * pow(a, 1.0 / 2.4) - 0.055);
+    return v < 0.0 ? -m : m;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    vec3 outRgb = (uDirection == 0)
+        ? vec3(srgbToLin(c.r), srgbToLin(c.g), srgbToLin(c.b))
+        : vec3(linToSrgb(c.r), linToSrgb(c.g), linToSrgb(c.b));
+    imageStore(uOut, gid, vec4(outRgb, c.a));
+}

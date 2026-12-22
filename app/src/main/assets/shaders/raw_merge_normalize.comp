@@ -1,0 +1,32 @@
+#version 310 es
+// Normalizes merged 4-plane Bayer accumulator (or single-frame unpacked planes)
+// back into full-resolution W x H R32F linear Bayer.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uAccSum;
+layout(binding = 1) uniform highp sampler2D uAccWeight;
+layout(r32f, binding = 0) writeonly uniform highp image2D uBayerOut;
+
+uniform ivec2 uFullSize;
+uniform int uHasWeight;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uFullSize.x || gid.y >= uFullSize.y) {
+        return;
+    }
+    ivec2 qp = gid >> 1;
+    vec4 planes = texelFetch(uAccSum, qp, 0);
+    if (uHasWeight != 0) {
+        float w = max(texelFetch(uAccWeight, qp, 0).r, 1.0e-6);
+        planes /= w;
+    }
+    int pos = ((gid.y & 1) << 1) | (gid.x & 1);
+    float v = (pos == 0) ? planes.x : (pos == 1) ? planes.y : (pos == 2) ? planes.z : planes.w;
+    imageStore(uBayerOut, gid, vec4(v, 0.0, 0.0, 0.0));
+}

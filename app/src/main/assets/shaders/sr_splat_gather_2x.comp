@@ -1,0 +1,83 @@
+#version 310 es
+// Adds one frame to the 2x grid: every output pixel gathers the 3x3 native pixels around its true position.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uMov;     // linear light, rows from uMovY0 on
+layout(binding = 1) uniform highp sampler2D uConf;    // filtered
+layout(binding = 2) uniform highp sampler2D uTensor;  // filtered
+layout(std430, binding = 0) buffer Acc { vec4 acc[]; };
+layout(std430, binding = 1) buffer Own { float own[]; };
+
+uniform mat3 uMap;
+uniform ivec2 uSize;       // output strip
+uniform int uOutY0;
+uniform int uAnchorY0;     // anchor row of the first tensor and confidence row
+uniform int uMovY0;
+uniform float uGain;
+uniform float uSharp;
+uniform float uNoise;      // luma gradient energy that still counts as flat
+uniform int uIsAnchor;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+    int idx = gid.y * uSize.x + gid.x;
+    vec2 p0 = (vec2(gid + ivec2(0, uOutY0)) + 0.5) * 0.5 - 0.5;
+    vec2 stripUV = (vec2(p0.x, p0.y - float(uAnchorY0)) + 0.5) / vec2(textureSize(uTensor, 0));
+
+    float weight = uSharp;
+    if (uIsAnchor == 0) {
+        weight *= textureLod(uConf, stripUV, 0.0).x;
+        if (weight <= 0.002) {
+            return;
+        }
+    }
+
+    // Kernel stretched along edges and narrowed across them; round where the picture is flat
+    vec3 t = textureLod(uTensor, stripUV, 0.0).xyz;
+    float diff = sqrt((t.x - t.z) * (t.x - t.z) + 4.0 * t.y * t.y);
+    float coherence = diff / (t.x + t.z + uNoise);
+    float angle = diff > 0.0 ? 0.5 * atan(2.0 * t.y, t.x - t.z) : 0.0; // direction of the gradient, across the edge
+    vec2 across = vec2(cos(angle), sin(angle));
+    float sPar = 0.27 * (1.0 + 0.40 * coherence);
+    float sPerp = 0.27 * (1.0 - 0.31 * coherence);
+    float kPar = 0.5 / (sPar * sPar);
+    float kPerp = 0.5 / (sPerp * sPerp);
+
+    vec3 h = uMap * vec3(p0, 1.0);
+    vec2 q = h.xy / h.z;
+    ivec2 nearest = ivec2(floor(q + 0.5));
+    ivec2 size = textureSize(uMov, 0);
+    vec3 sum = vec3(0.0);
+    float ws = 0.0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 s = nearest + ivec2(dx, dy);
+            int row = s.y - uMovY0;
+            if (s.x < 0 || row < 0 || s.x >= size.x || row >= size.y) {
+                continue;
+            }
+            vec2 d = vec2(s) - q;
+            float a = d.x * across.x + d.y * across.y;
+            float b = d.y * across.x - d.x * across.y;
+            float k = exp(-a * a * kPerp - b * b * kPar);
+            sum += texelFetch(uMov, ivec2(s.x, row), 0).rgb * k;
+            ws += k;
+        }
+    }
+    vec4 add = vec4(sum * (uGain * weight), ws * weight);
+    if (uIsAnchor != 0) {
+        // The anchor always comes first and starts the sums
+        acc[idx] = add;
+        own[idx] = ws;
+    } else {
+        acc[idx] += add;
+    }
+}

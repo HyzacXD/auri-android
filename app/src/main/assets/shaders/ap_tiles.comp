@@ -1,0 +1,28 @@
+#version 310 es
+// ApertureShaders.ap_tiles: largest foreground radius per 4x4 block of the quarter-size level.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = imageSize(uOut);
+    if (gid.x >= isize.x || gid.y >= isize.y) {
+        return;
+    }
+
+    ivec2 last = textureSize(uSrc, 0) - 1;
+    float m = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            m = max(m, -texelFetch(uSrc, min(gid * 4 + ivec2(i, j), last), 0).w);
+        }
+    }
+    imageStore(uOut, gid, vec4(m, 0.0, 0.0, 0.0));
+}

@@ -1,0 +1,69 @@
+#version 310 es
+// Normalises the 2x strip. Where the other frames were rejected (movement), a sharp cubic upscale of the anchor takes
+// over. Coverage is measured in anchors: 1 = nothing but the anchor contributed.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uAnchor;  // linear light, rows from uAnchorTexY0 on
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+layout(std430, binding = 0) readonly buffer Acc { vec4 acc[]; };
+layout(std430, binding = 1) readonly buffer Own { float own[]; };
+
+uniform int uOutY0;
+uniform int uAnchorTexY0;
+uniform int uAnchorHeight;
+
+vec4 cubic(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+float encode(float v) {
+    v = clamp(v, 0.0, 1.0);
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
+vec3 anchorAt(int x, int y) {
+    x = clamp(x, 0, textureSize(uAnchor, 0).x - 1);
+    y = clamp(y, 0, uAnchorHeight - 1) - uAnchorTexY0;
+    return texelFetch(uAnchor, ivec2(x, y), 0).rgb;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    int idx = gid.y * outSize.x + gid.x;
+    vec4 s = acc[idx];
+    vec3 c = s.rgb / max(s.a, 1.0e-5);
+    float coverage = s.a / max(own[idx], 1.0e-5);
+    float fallback = 1.0 - smoothstep(1.0, 1.15, coverage);
+    if (fallback > 0.001) {
+        vec2 p = (vec2(gid + ivec2(0, uOutY0)) + 0.5) * 0.5 - 0.5;
+        ivec2 i0 = ivec2(floor(p));
+        vec4 wx = cubic(p.x - float(i0.x));
+        vec4 wy = cubic(p.y - float(i0.y));
+        vec3 cub = vec3(0.0);
+        vec3 lo = vec3(1.0e6);
+        vec3 hi = vec3(0.0);
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                vec3 t = anchorAt(i0.x + i - 1, i0.y + j - 1);
+                cub += t * (wx[i] * wy[j]);
+                if (i > 0 && i < 3 && j > 0 && j < 3) {
+                    lo = min(lo, t);
+                    hi = max(hi, t);
+                }
+            }
+        }
+        c = mix(c, clamp(cub, lo, hi), fallback);
+    }
+    imageStore(uOut, gid, vec4(encode(c.r), encode(c.g), encode(c.b), 1.0));
+}

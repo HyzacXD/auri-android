@@ -1,0 +1,47 @@
+#version 310 es
+// Rows of a frame seen through a projective transform (bilinear), as linear light. Alpha 0 = outside the frame.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uMap;     // full output pixel -> source pixel
+uniform int uOutY0;    // first output row
+uniform int uDecode;   // 1 = sRGB source
+
+vec3 fetch(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
+}
+
+vec3 decode(vec3 c) {
+    c = max(c, vec3(0.0));
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec3 h = uMap * vec3(float(gid.x), float(gid.y + uOutY0), 1.0);
+    vec2 q = h.xy / h.z;
+    vec2 last = vec2(textureSize(uSrc, 0) - ivec2(1));
+    // Half a pixel of tolerance: enlarging reads that far beyond the outer pixel centres
+    if (!(q.x >= -0.51 && q.y >= -0.51 && q.x <= last.x + 0.51 && q.y <= last.y + 0.51)) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
+    }
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - vec2(i);
+    // Interpolated as stored, then decoded, like the render on iOS
+    vec3 c = mix(
+        mix(fetch(i), fetch(i + ivec2(1, 0)), f.x),
+        mix(fetch(i + ivec2(0, 1)), fetch(i + ivec2(1, 1)), f.x), f.y);
+    imageStore(uOut, gid, vec4(uDecode != 0 ? decode(c) : max(c, vec3(0.0)), 1.0));
+}

@@ -1,0 +1,155 @@
+#version 310 es
+// Sub-pixel last-level alignment: 5-iteration Gauss-Newton / Lucas-Kanade over all 4 Bayer planes
+// using Catmull-Rom cubic interpolation and noise-relative SNR conditioning (zero absolute floors).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRefPlanes;
+layout(binding = 1) uniform highp sampler2D uAltPlanes;
+layout(binding = 2) uniform highp sampler2D uCoarseFlow;
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uFlowOut;
+
+uniform ivec2 uGridSize;
+uniform ivec2 uQuadSize;
+uniform int uTileStepQ;
+uniform float uEvScale;
+uniform float uNoiseS;
+uniform float uNoiseO;
+
+vec4 catmullRomWeights(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return 0.5 * vec4(
+        -t + 2.0 * t2 - t3,
+        2.0 - 5.0 * t2 + 3.0 * t3,
+        t + 4.0 * t2 - 3.0 * t3,
+        -t2 + t3
+    );
+}
+
+vec4 sampleCatmullRom(highp sampler2D tex, vec2 pos, ivec2 sz) {
+    vec2 f = floor(pos);
+    vec2 t = pos - f;
+    ivec2 ip = ivec2(f);
+    vec4 wx = catmullRomWeights(t.x);
+    vec4 wy = catmullRomWeights(t.y);
+    ivec2 maxC = sz - 1;
+
+    vec4 sum = vec4(0.0);
+    for (int j = -1; j <= 2; j++) {
+        int y = clamp(ip.y + j, 0, maxC.y);
+        vec4 row =
+            wx.x * texelFetch(tex, ivec2(clamp(ip.x - 1, 0, maxC.x), y), 0) +
+            wx.y * texelFetch(tex, ivec2(clamp(ip.x,     0, maxC.x), y), 0) +
+            wx.z * texelFetch(tex, ivec2(clamp(ip.x + 1, 0, maxC.x), y), 0) +
+            wx.w * texelFetch(tex, ivec2(clamp(ip.x + 2, 0, maxC.x), y), 0);
+        float wj = (j == -1) ? wy.x : (j == 0) ? wy.y : (j == 1) ? wy.z : wy.w;
+        sum += wj * row;
+    }
+    return sum;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uGridSize.x || gid.y >= uGridSize.y) {
+        return;
+    }
+
+    vec4 initFlow = texelFetch(uCoarseFlow, gid, 0);
+    vec2 uInit = initFlow.xy;
+    vec2 u = uInit;
+
+    int x0 = max(2, gid.x * uTileStepQ);
+    int y0 = max(2, gid.y * uTileStepQ);
+    int x1 = min(uQuadSize.x - 3, (gid.x + 1) * uTileStepQ);
+    int y1 = min(uQuadSize.y - 3, (gid.y + 1) * uTileStepQ);
+
+    if (x1 <= x0 || y1 <= y0) {
+        imageStore(uFlowOut, gid, initFlow);
+        return;
+    }
+
+    // Build 2x2 structure tensor (Hessian) and mean signal on reference tile across all 4 Bayer planes
+    float h00 = 0.0;
+    float h01 = 0.0;
+    float h11 = 0.0;
+    float muSum = 0.0;
+    float nPix = 0.0;
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            vec4 rc = texelFetch(uRefPlanes, ivec2(x, y), 0);
+            vec4 ix = 0.5 * (texelFetch(uRefPlanes, ivec2(x + 1, y), 0) - texelFetch(uRefPlanes, ivec2(x - 1, y), 0));
+            vec4 iy = 0.5 * (texelFetch(uRefPlanes, ivec2(x, y + 1), 0) - texelFetch(uRefPlanes, ivec2(x, y - 1), 0));
+            h00 += dot(ix, ix);
+            h01 += dot(ix, iy);
+            h11 += dot(iy, iy);
+            muSum += 0.25 * dot(rc, vec4(1.0));
+            nPix += 1.0;
+        }
+    }
+
+    float muTile = (nPix > 0.0) ? (muSum / nPix) : 0.0;
+    float varPlane = max(uNoiseS * max(muTile, 0.0) + uNoiseO, 1.0e-12);
+    // Expected pure-noise trace of H: 4 planes * nPix * E[Ix^2 + Iy^2] where E[Ix^2]=0.5*varPlane
+    float noiseTrace = 4.0 * nPix * varPlane;
+    float trace = h00 + h11;
+
+    // Relative SNR gate: flat noise-only tiles have trace ~= noiseTrace and skip LK cleanly
+    if (trace <= 1.6 * noiseTrace) {
+        imageStore(uFlowOut, gid, vec4(uInit, initFlow.z, 0.0));
+        return;
+    }
+
+    // Relative Levenberg-Marquardt damping & conditioning check (no absolute signal floors)
+    float reg = 0.005 * trace + 0.05 * noiseTrace;
+    float a00 = h00 + reg;
+    float a11 = h11 + reg;
+    float det = a00 * a11 - h01 * h01;
+    if (det <= 1.0e-4 * a00 * a11) {
+        imageStore(uFlowOut, gid, vec4(uInit, initFlow.z, 0.0));
+        return;
+    }
+    float invDet = 1.0 / det;
+
+    // 5 iterations of Inverse-Compositional Gauss-Newton / Lucas-Kanade
+    float finalErr = initFlow.z;
+    for (int iter = 0; iter < 5; iter++) {
+        float b0 = 0.0;
+        float b1 = 0.0;
+        float errSum = 0.0;
+        float cnt = 0.0;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                vec2 ap = vec2(float(x), float(y)) + u;
+                if (ap.x < 1.0 || ap.y < 1.0 || ap.x > float(uQuadSize.x - 2) || ap.y > float(uQuadSize.y - 2)) {
+                    continue;
+                }
+                vec4 rVal = texelFetch(uRefPlanes, ivec2(x, y), 0);
+                vec4 aVal = sampleCatmullRom(uAltPlanes, ap, uQuadSize) * uEvScale;
+                vec4 ix = 0.5 * (texelFetch(uRefPlanes, ivec2(x + 1, y), 0) - texelFetch(uRefPlanes, ivec2(x - 1, y), 0));
+                vec4 iy = 0.5 * (texelFetch(uRefPlanes, ivec2(x, y + 1), 0) - texelFetch(uRefPlanes, ivec2(x, y - 1), 0));
+                vec4 err = rVal - aVal;
+                b0 += dot(err, ix);
+                b1 += dot(err, iy);
+                errSum += dot(err, err);
+                cnt += 1.0;
+            }
+        }
+        if (cnt < 8.0) break;
+        finalErr = errSum / (4.0 * cnt * varPlane);
+        vec2 du = vec2(
+            (a11 * b0 - h01 * b1) * invDet,
+            (-h01 * b0 + a00 * b1) * invDet
+        );
+        du = clamp(du, vec2(-0.5), vec2(0.5));
+        u += du;
+        u = clamp(u, uInit - vec2(1.25), uInit + vec2(1.25));
+        if (dot(du, du) < 1.0e-7) break;
+    }
+
+    imageStore(uFlowOut, gid, vec4(u.x, u.y, finalErr, 1.0));
+}

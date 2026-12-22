@@ -1,0 +1,133 @@
+#version 310 es
+// Stage 5b: Gamut mapping (luminance-preserving for out-of-gamut colors) + non-negative clamp +
+// linear global tone mapping (boostAmount, boostShadowAmount, shadowBias, extendedDynamicRangeAmount)
+// + IEC 61966-2-1 sRGB OETF.
+// When uEmitLtm != 0, simultaneously computes synthetic long-exposure sRGB luminance yLong and
+// Mertens well-exposedness weights (wS, wL) packed into uLtmLevel0 = (yShort, yLong, wS, wL),
+// cutting LTM memory by > 2x.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uLinRgb;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uSrgbOut;
+layout(rgba16f, binding = 1) writeonly uniform highp image2D uLtmLevel0;
+
+uniform ivec2 uSize;
+uniform int uGamutMap;
+uniform float uBoost;
+uniform float uBoostShadow;
+uniform float uShadowBias;
+uniform float uEdr;
+uniform float uNoiseFloor;
+uniform int uEmitLtm;
+uniform float uLtmPreGain;
+
+float linearToSrgb(float v) {
+    if (v <= 0.0) return 0.0;
+    if (v <= 0.0031308) return 12.92 * v;
+    return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
+float toneMapLuma(float y) {
+    if (y <= 1.0e-6) return 0.0;
+    float yMapped = y;
+
+    if (uBoostShadow > 1.0e-5) {
+        float pivot = 0.18 * exp2(clamp(uShadowBias, -1.0, 1.0) * 1.5);
+        float wShadow = pow(1.0 / (1.0 + yMapped / max(pivot, 1.0e-4)), 1.35);
+        float nf = min(uNoiseFloor, 0.015);
+        float floorLo = max(0.0005, 0.5 * nf);
+        float floorHi = max(0.006, 3.0 * nf);
+        float blackAnchor = smoothstep(floorLo, floorHi, yMapped);
+        float shGain = exp2(uBoostShadow * 1.35 * wShadow * blackAnchor);
+        yMapped *= shGain;
+    }
+
+    float effBoost = clamp(uBoost, 0.0, 1.0);
+    float edr = max(0.0, uEdr);
+    if (effBoost > 1.0e-5 || edr > 1.0e-5) {
+        float knee = 0.68;
+        float headroom = 1.0 + 1.5 * edr;
+        float yRoll = yMapped;
+        if (yMapped > knee) {
+            float over = yMapped - knee;
+            float span = 1.0 - knee;
+            float maxCeil = 1.0 + 0.12 * edr;
+            float ceilSpan = maxCeil - knee;
+            yRoll = knee + ceilSpan * (over / (over + span * headroom));
+        }
+        float yBoosted = pow(max(yRoll, 0.0), 1.0 - 0.14 * effBoost);
+        float blendW = max(effBoost, clamp(edr, 0.0, 1.0));
+        yMapped = mix(yMapped, yBoosted, blendW);
+    }
+    return yMapped;
+}
+
+float wellExposed(float ySrgb) {
+    float y = clamp(ySrgb, 0.0, 1.0);
+    float d = (y - 0.52) / 0.24;
+    return exp(-0.5 * d * d) + 1.0e-4;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    vec4 src = texelFetch(uLinRgb, gid, 0);
+    vec3 lin = src.rgb;
+
+    // Luminance-preserving gamut mapping runs here (after denoising) for encoded styles
+    if (uGamutMap != 0) {
+        float minC = min(lin.r, min(lin.g, lin.b));
+        if (minC < 0.0) {
+            float yG = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+            if (yG <= 0.0) {
+                lin = max(lin, vec3(0.0));
+            } else {
+                float t = clamp(yG / (yG - minC), 0.0, 1.0);
+                lin = mix(vec3(yG), lin, t);
+            }
+        }
+    }
+
+    vec3 rgbBase = max(lin, vec3(0.0));
+    vec3 rgb = rgbBase;
+    float yBase = dot(rgbBase, vec3(0.2126, 0.7152, 0.0722));
+
+    bool doTone = (uBoost > 1.0e-5 || uBoostShadow > 1.0e-5 || uEdr > 1.0e-5);
+    if (doTone && yBase > 1.0e-6) {
+        float yMapped = toneMapLuma(yBase);
+        rgb *= (yMapped / yBase);
+
+        float effBoost = clamp(uBoost, 0.0, 1.0);
+        float edr = max(0.0, uEdr);
+        float mx = max(rgb.r, max(rgb.g, rgb.b));
+        if (mx > 0.96 && (effBoost > 1.0e-5 || edr > 1.0e-5)) {
+            float t = clamp((mx - 0.96) / 0.45, 0.0, 1.0);
+            float desat = t * t * (3.0 - 2.0 * t) * 0.45;
+            float yNew = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+            rgb = mix(rgb, vec3(yNew), desat);
+        }
+    }
+
+    vec3 srgb = vec3(linearToSrgb(rgb.r), linearToSrgb(rgb.g), linearToSrgb(rgb.b));
+    imageStore(uSrgbOut, gid, vec4(srgb, src.a));
+
+    if (uEmitLtm != 0) {
+        float yShort = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+        float yLongLin = yBase * uLtmPreGain;
+        float yLongMapped = doTone ? toneMapLuma(yLongLin) : yLongLin;
+        float yLong = linearToSrgb(yLongMapped);
+
+        float ws = wellExposed(yShort);
+        float wl = wellExposed(yLong) * (1.0 - smoothstep(0.60, 0.92, yShort));
+        float invSum = 1.0 / max(ws + wl, 1.0e-5);
+        imageStore(uLtmLevel0, gid, vec4(yShort, yLong, ws * invSum, wl * invSum));
+    }
+}

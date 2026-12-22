@@ -1,0 +1,48 @@
+#version 310 es
+// Stage 5c (LTM collapse): On-the-fly bottom-up luminance Laplacian collapse from packed (yS, yL, wS, wL).
+// At uIsFinal == 0: writes collapsed luminance yFused into uOut.
+// At uIsFinal != 0: applies smooth luminance gain mix(yS, yFused, uMixAmount) / yS directly to uBaseShort.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uCoarseY;   // Collapsed luminance from lvl+1
+layout(binding = 1) uniform highp sampler2D uLtmFine;   // (yS, yL, wS, wL) at lvl
+layout(binding = 2) uniform highp sampler2D uLtmCoarse; // (yS, yL, wS, wL) at lvl+1
+layout(binding = 3) uniform highp sampler2D uBaseShort; // Full-res short sRGB (used when uIsFinal != 0)
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uSize;
+uniform int uIsFinal;
+uniform float uMixAmount;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    vec2 uv = (vec2(gid) + 0.5) / vec2(uSize);
+    float upY = texture(uCoarseY, uv).r;
+    vec4 fine = texelFetch(uLtmFine, gid, 0);
+    vec2 coarseSL = texture(uLtmCoarse, uv).rg;
+
+    float wSum = max(fine.z + fine.w, 1.0e-5);
+    float ws = fine.z / wSum;
+    float wl = fine.w / wSum;
+    float lap = ws * (fine.x - coarseSL.x) + wl * (fine.y - coarseSL.y);
+    float yFused = upY + lap;
+
+    if (uIsFinal != 0) {
+        vec4 baseS = texelFetch(uBaseShort, gid, 0);
+        float yS = fine.x;
+        float yTarget = mix(yS, max(yFused, 0.0), clamp(uMixAmount, 0.0, 1.0));
+        float gain = (yS > 1.0e-5) ? clamp(yTarget / yS, 0.25, 4.0) : 1.0;
+        imageStore(uOut, gid, vec4(baseS.rgb * gain, baseS.a));
+    } else {
+        imageStore(uOut, gid, vec4(yFused, yFused, yFused, 1.0));
+    }
+}

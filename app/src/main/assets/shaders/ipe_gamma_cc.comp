@@ -1,0 +1,60 @@
+#version 310 es
+// Verbatim port of leica_ipe_gamma_cc (LeicaReferenceAndTone.swift / ipe_ae_compact.json):
+// Linearize (pow 2.2) * AE scale -> row-normalized cc15 3x3 matrix -> 257-entry gamma152 curve -> blend.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+layout(std430, binding = 0) readonly buffer Gamma257Buf {
+    float gamma257[257];
+};
+
+uniform vec3 uMatRow0;
+uniform vec3 uMatRow1;
+uniform vec3 uMatRow2;
+uniform float uAeScale;
+uniform float uStrength;
+
+float sample_gamma257(float v) {
+    float pos = clamp(v, 0.0, 1.0) * 256.0;
+    int i0 = min(255, int(pos));
+    float f = pos - float(i0);
+    return mix(gamma257[i0], gamma257[i0 + 1], f);
+}
+
+// Guard pow(0, 2.2) against undefined driver behavior on Adreno/Mali.
+float safePow22(float x) {
+    return (x > 0.0) ? pow(x, 2.2) : 0.0;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 orig = px.rgb;
+
+    vec3 lin = vec3(safePow22(orig.r), safePow22(orig.g), safePow22(orig.b)) * uAeScale;
+    vec3 cc = vec3(
+        dot(uMatRow0, lin),
+        dot(uMatRow1, lin),
+        dot(uMatRow2, lin)
+    );
+    cc = clamp(cc, vec3(0.0), vec3(1.0));
+    vec3 curved = vec3(
+        sample_gamma257(cc.r),
+        sample_gamma257(cc.g),
+        sample_gamma257(cc.b)
+    );
+    vec3 outRgb = clamp(mix(orig, curved, uStrength), vec3(0.0), vec3(1.0));
+    imageStore(uOut, gid, vec4(outRgb, px.a));
+}

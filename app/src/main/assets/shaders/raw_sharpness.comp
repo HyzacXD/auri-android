@@ -1,0 +1,62 @@
+#version 310 es
+// Reduces Tenengrad gradient energy and mean luminance over the central 60% of L0
+// into a per-workgroup RGBA32F reduction image for sharpness-based reference selection.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uLumaL0;
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uReduceOut;
+
+uniform ivec2 uSize;
+uniform ivec4 uRoi; // (x0, y0, x1, y1)
+
+shared float sGrad[256];
+shared float sMean[256];
+shared float sCnt[256];
+
+void main() {
+    uint lid = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 p = ivec2(uRoi.x, uRoi.y) + gid;
+
+    float g2 = 0.0;
+    float m = 0.0;
+    float c = 0.0;
+
+    if (p.x >= uRoi.x && p.x < uRoi.z && p.y >= uRoi.y && p.y < uRoi.w &&
+        p.x > 0 && p.x < uSize.x - 1 && p.y > 0 && p.y < uSize.y - 1) {
+        float ctr = max(0.0, texelFetch(uLumaL0, p, 0).r);
+        float l = texelFetch(uLumaL0, p + ivec2(-1, 0), 0).r;
+        float r = texelFetch(uLumaL0, p + ivec2( 1, 0), 0).r;
+        float u = texelFetch(uLumaL0, p + ivec2( 0,-1), 0).r;
+        float d = texelFetch(uLumaL0, p + ivec2( 0, 1), 0).r;
+        float gx = r - l;
+        float gy = d - u;
+        g2 = gx * gx + gy * gy;
+        m = ctr;
+        c = 1.0;
+    }
+
+    sGrad[lid] = g2;
+    sMean[lid] = m;
+    sCnt[lid] = c;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            sGrad[lid] += sGrad[lid + stride];
+            sMean[lid] += sMean[lid + stride];
+            sCnt[lid] += sCnt[lid + stride];
+        }
+        barrier();
+    }
+
+    if (lid == 0u) {
+        ivec2 wg = ivec2(gl_WorkGroupID.xy);
+        imageStore(uReduceOut, wg, vec4(sGrad[0], sMean[0], sCnt[0], 0.0));
+    }
+}

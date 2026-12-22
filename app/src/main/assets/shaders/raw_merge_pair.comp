@@ -1,0 +1,174 @@
+#version 310 es
+// Robust pairwise merge in the 4-plane linear Bayer domain weighted by SENSOR_NOISE_PROFILE.
+// Shared-memory 18x18 halo computes 3x3 patch mean discrepancy + 3x3 local energy discrepancy
+// + per-pixel discrepancy so static frames merge cleanly (~sqrt(N)) while motion areas fall back to Ref.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRefPlanes;
+layout(binding = 1) uniform highp sampler2D uAltPlanes;
+layout(binding = 2) uniform highp sampler2D uFlow;
+layout(binding = 3) uniform highp sampler2D uAccSumIn;
+layout(binding = 4) uniform highp sampler2D uAccWeightIn;
+
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uAccSumOut;
+layout(r32f, binding = 1) writeonly uniform highp image2D uAccWeightOut;
+
+uniform ivec2 uQuadSize;
+uniform ivec2 uGridSize;
+uniform int uTileStepQ;
+uniform vec4 uNoiseS;   // Shot noise S per CFA 2x2 position
+uniform vec4 uNoiseO;   // Read noise O per CFA 2x2 position
+uniform float uEvScale; // refExposure / altExposure
+uniform int uFlowRowOffsetQ; // First quad row of this strip inside the whole-image flow grid
+uniform int uInitFromRef; // 1 on first alternate frame to seed accumulator with (ref, 1.0)
+
+shared vec4 sDiff[18][18];
+shared float sValid[18][18];
+
+vec4 catmullRomWeights(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return 0.5 * vec4(
+        -t + 2.0 * t2 - t3,
+        2.0 - 5.0 * t2 + 3.0 * t3,
+        t + 4.0 * t2 - 3.0 * t3,
+        -t2 + t3
+    );
+}
+
+vec4 sampleAlt(vec2 pos) {
+    vec2 f = floor(pos);
+    vec2 t = pos - f;
+    ivec2 ip = ivec2(f);
+    ivec2 maxC = uQuadSize - 1;
+    // Fast exact tap when flow is essentially integer (preserves exact noise variance on static bursts)
+    if (abs(t.x) < 1.0e-3 && abs(t.y) < 1.0e-3) {
+        return texelFetch(uAltPlanes, clamp(ip, ivec2(0), maxC), 0);
+    }
+    vec4 wx = catmullRomWeights(t.x);
+    vec4 wy = catmullRomWeights(t.y);
+    vec4 sum = vec4(0.0);
+    for (int j = -1; j <= 2; j++) {
+        int y = clamp(ip.y + j, 0, maxC.y);
+        vec4 row =
+            wx.x * texelFetch(uAltPlanes, ivec2(clamp(ip.x - 1, 0, maxC.x), y), 0) +
+            wx.y * texelFetch(uAltPlanes, ivec2(clamp(ip.x,     0, maxC.x), y), 0) +
+            wx.z * texelFetch(uAltPlanes, ivec2(clamp(ip.x + 1, 0, maxC.x), y), 0) +
+            wx.w * texelFetch(uAltPlanes, ivec2(clamp(ip.x + 2, 0, maxC.x), y), 0);
+        float wj = (j == -1) ? wy.x : (j == 0) ? wy.y : (j == 1) ? wy.z : wy.w;
+        sum += wj * row;
+    }
+    return sum;
+}
+
+vec2 sampleFlow(ivec2 qp) {
+    // Bilinearly interpolate flow across tile centers (manual on RGBA32F)
+    vec2 gc = (vec2(qp.x, qp.y + uFlowRowOffsetQ) + 0.5) / float(uTileStepQ) - 0.5;
+    vec2 gf = floor(gc);
+    vec2 gt = clamp(gc - gf, vec2(0.0), vec2(1.0));
+    ivec2 g0 = clamp(ivec2(gf), ivec2(0), uGridSize - 1);
+    ivec2 g1 = clamp(g0 + 1, ivec2(0), uGridSize - 1);
+
+    vec2 f00 = texelFetch(uFlow, ivec2(g0.x, g0.y), 0).xy;
+    vec2 f10 = texelFetch(uFlow, ivec2(g1.x, g0.y), 0).xy;
+    vec2 f01 = texelFetch(uFlow, ivec2(g0.x, g1.y), 0).xy;
+    vec2 f11 = texelFetch(uFlow, ivec2(g1.x, g1.y), 0).xy;
+
+    // Avoid smearing across large motion discontinuities between adjacent tiles
+    float jump = max(length(f10 - f00), max(length(f01 - f00), length(f11 - f00)));
+    if (jump > 2.5) {
+        ivec2 nearest = clamp(ivec2(floor(gc + 0.5)), ivec2(0), uGridSize - 1);
+        return texelFetch(uFlow, nearest, 0).xy;
+    }
+    return mix(mix(f00, f10, gt.x), mix(f01, f11, gt.x), gt.y);
+}
+
+void loadHaloSample(int sx, int sy, ivec2 qp) {
+    ivec2 cqp = clamp(qp, ivec2(0), uQuadSize - 1);
+    vec4 refV = texelFetch(uRefPlanes, cqp, 0);
+    vec2 flow = sampleFlow(cqp);
+    vec2 ap = vec2(cqp) + flow;
+    bool inBounds = (ap.x >= 0.0 && ap.y >= 0.0 && ap.x <= float(uQuadSize.x - 1) && ap.y <= float(uQuadSize.y - 1));
+    vec4 altRaw = inBounds ? sampleAlt(ap) : refV;
+    vec4 altEq = altRaw * uEvScale;
+    bool altClipped = any(greaterThan(altRaw, vec4(0.99))) && any(lessThan(refV, vec4(0.95)));
+    sDiff[sy][sx] = altEq - refV;
+    sValid[sy][sx] = (inBounds && !altClipped) ? 1.0 : 0.0;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 lid = ivec2(gl_LocalInvocationID.xy);
+    ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(1, 1);
+
+    // Cooperative load of 18x18 = 324 entries by 256 threads
+    int flatIdx = lid.y * 16 + lid.x;
+    for (int idx = flatIdx; idx < 324; idx += 256) {
+        int sy = idx / 18;
+        int sx = idx - sy * 18;
+        loadHaloSample(sx, sy, tileOrigin + ivec2(sx, sy));
+    }
+    barrier();
+
+    if (gid.x >= uQuadSize.x || gid.y >= uQuadSize.y) {
+        return;
+    }
+
+    vec4 refV = texelFetch(uRefPlanes, gid, 0);
+    vec4 accSum = (uInitFromRef != 0) ? refV : texelFetch(uAccSumIn, gid, 0);
+    float accW = (uInitFromRef != 0) ? 1.0 : texelFetch(uAccWeightIn, gid, 0).r;
+
+    if (sValid[lid.y + 1][lid.x + 1] < 0.5) {
+        imageStore(uAccSumOut, gid, accSum);
+        imageStore(uAccWeightOut, gid, vec4(accW, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    vec4 dCenter = sDiff[lid.y + 1][lid.x + 1];
+    vec4 altEq = refV + dCenter;
+
+    vec4 sumD = vec4(0.0);
+    vec4 sumD2 = vec4(0.0);
+    float vCnt = 0.0;
+    for (int dy = 0; dy <= 2; dy++) {
+        for (int dx = 0; dx <= 2; dx++) {
+            vec4 d = sDiff[lid.y + dy][lid.x + dx];
+            float v = sValid[lid.y + dy][lid.x + dx];
+            sumD += d * v;
+            sumD2 += (d * d) * v;
+            vCnt += v;
+        }
+    }
+    float invCnt = 1.0 / max(vCnt, 1.0);
+    vec4 meanD = sumD * invCnt;
+    vec4 meanD2 = sumD2 * invCnt;
+
+    // Expected noise variance of (altEq - refV) from SENSOR_NOISE_PROFILE
+    vec4 sigPos = max(refV, vec4(0.0));
+    vec4 varR = max(uNoiseS * sigPos + uNoiseO, vec4(1.0e-8));
+    vec4 varA = max((uNoiseS * (sigPos / max(uEvScale, 0.05)) + uNoiseO) * (uEvScale * uEvScale), vec4(1.0e-8));
+    vec4 varDiff = varR + varA;
+
+    float m2Patch = 0.25 * dot((meanD * meanD) / (varDiff * invCnt), vec4(1.0));
+    float m2Local = 0.25 * dot(meanD2 / varDiff, vec4(1.0));
+    float d2Pix = 0.25 * dot((dCenter * dCenter) / varDiff, vec4(1.0));
+
+    float exPatch = max(0.0, m2Patch - 2.6);
+    float exLocal = max(0.0, m2Local - 1.85);
+    float exPix = max(0.0, d2Pix - 6.5);
+    float rz = exp(-(0.55 * exPatch + 1.40 * exLocal + 0.30 * exPix));
+    if (rz < 0.05) rz = 0.0;
+
+    float avgVarR = 0.25 * dot(varR, vec4(1.0));
+    float avgVarA = 0.25 * dot(varA, vec4(1.0));
+    float snrW = clamp(avgVarR / max(avgVarA, 1.0e-8), 0.1, 4.0);
+    float w = rz * snrW;
+
+    imageStore(uAccSumOut, gid, accSum + altEq * w);
+    imageStore(uAccWeightOut, gid, vec4(accW + w, 0.0, 0.0, 0.0));
+}

@@ -1,0 +1,99 @@
+# Known differences from the iOS app
+
+## Lane 3: pipeline, frames, export
+- The DNG of a photo is a second file with the same base name (`XPAN_xxxxxxxx.jpg` + `.dng`); MediaStore has no paired resource like PhotoKit.
+- Not ported because iOS never calls them: `applyLunaAi`, `applyFilmGrain`, the `statsOverride` parameter.
+- Viewfinder scene statistics refresh at most every 100 ms.
+- Photos above 16 MP run in strips; bloom and halation are then blurred at 1/8 size. Tested equal to the whole image within 1/255.
+- Authentic Lighting measures large photos from 4x block averages, then Lanczos. iOS uses Lanczos alone.
+- `CiOps.colorMatrix` clamps negatives in the halation highlight extraction.
+- Frames use Roboto/system mono/serif for San Francisco, SF Mono and New York, with the iOS line heights.
+- The routing document counts 251 filters; the catalogue has 253 (cubeMadrid 118, portraitLeica 29).
+
+## Lane 5: alignment, burst merge, super-resolution
+- Vision's registration requests are replaced by `Registrar` (own code). Its direction is known, so the inverse candidate of iOS is gone.
+- The last sub-pixel step is least squares on smoothed crops instead of a parabola through absolute errors, which was up to 0.1 px off.
+- Frames are read through one combined transform (one interpolation) instead of warp, then shift.
+- Proxy brightening is applied to the small copies that are compared, not to full pictures.
+- 2x output may be 8192 px long (iOS 8064), because common Android sensors are 4096 px wide.
+- Bursts are held as mapped files of decoded pixels; iOS decodes lazily.
+
+## Lane 7: virtual aperture
+
+- Depth model: the ONNX export with half-precision weights; `scripts/depth_fp16_to_fp32_graph.py` rewrote its graph to compute in float32, because ONNX Runtime 1.20 cannot run a half-precision `SkipLayerNormalization` on the CPU. Mean error against full precision 0.06 %. The quantized file does not load in this runtime.
+- Photos above 16 MP are analyzed at half size and composed in rows (`ApertureEngine.lens`).
+- The viewfinder reads depth input and light probe back one frame later instead of waiting for the GPU.
+- Faces and people come from ML Kit instead of Vision; `DEPTH16` takes the place of LiDAR.
+- Seen on real photos: at f/1.2 thin branches in front of a bright sky get a milky edge.
+
+Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide on a smaller input for the viewfinder.
+
+## Lane 6: Night and Long Exposure
+
+- The night network runs on the GPU (`night_conv.comp`, weights read from the ONNX file), with ONNX Runtime on the CPU as fallback.
+  A GPU is used only after it reproduced the bundled reference, agreed with the CPU and beat it by 10 % (`GpuTrial`; again after a
+  driver, system or app update). It starts with 16-bit arithmetic and falls back to 32-bit. If a tile fails, the CPU repeats it and
+  finishes the photo. After two uses in a row in which the app died, the GPU is left alone.
+- Frames are aligned and scaled in one interpolation, then decoded to linear light on the GPU.
+- The short highlight exposure is brightened to match the brightened anchor, not only the plain one.
+- Long Exposure sums live in GPU buffers instead of memory (12 or 20 bytes per pixel). Alignment works on copies of at most 1024 px.
+- Beyond an aligned frame's border its edge pixels repeat in all modes; iOS adds black there for Star Trails and Starry Sky.
+- The classic denoiser runs in strips of 1024 rows; its 256x256 probe samples plainly where Core Graphics filters in an undocumented way.
+- As on iOS the classic denoiser smooths detail of 2-3 px inside lamps.
+
+Open, on the phone: speed of the night network for 12 MP (about 3 trillion multiplications) and whether 16-bit arithmetic passes there; the
+emulator computes everything in 32 bits. A simulation with every operation rounded to 16 bits was off by at most 0.007 (limit 0.02).
+
+## Lane 10: library, Lab, look library, settings
+
+- Masters are JPEG 95 on every phone, not HEIC: HEIC encoders differ too much between phones and `ExifInterface` cannot write to HEIC.
+  They take about twice the space. Files, folders and sidecar fields are otherwise those of iOS.
+- A recipe field that cannot be read keeps its default instead of making the photo disappear.
+- After three waiting saves a capture waits for the library, so that a burst cannot fill the memory with full-size pictures.
+- The depth, people and face results of the last still are kept while its pixels stay the same. Otherwise every move of a Lab slider
+  would run the depth network again.
+- Deleting a custom look asks first. Deleting the active one selects Original.
+- Wording: "Photos" is "your gallery", "Respect Silent Switch" is "Respect Silent Mode".
+- Haptics only; the audio lane adds the sounds through `UiFeedback`.
+
+## Lane 8 — camera engine
+
+- **Lens stops come from the real focal lengths** (vivo X300 Pro: .6, 1, 2, 3.5), not from iOS's .5/1/2/3 or 5. Hidden lenses are opened directly; if a phone
+  refuses that, the logical camera with the same zoom is used.
+- **Teleconverter ids are recognised and hidden.** There is no setting for them yet: their picture is upside down and needs the accessory to be tested.
+- **No zero-shutter-lag RAW ring.** Six waiting RAW frames would hold 150 MB all the time. RAW 1x HDR+ takes 1 to 5 frames after the press instead (count
+  from `rawBurstFrameCount`), darker when highlights burn out, then one ordinary JPEG as the fallback and as the kept original.
+- **RAW needs an unzoomed lens.** Camera2 RAW always shows the whole sensor. With digital zoom the ISP picture is used and a toast says so.
+- **HQ RAW and RAW HDR+ merge in the RAW domain** instead of merging three developed pictures.
+- **Night exposures travel with each request**, four ahead, so the viewfinder never switches to a slow shutter and there is nothing to restore. Without a manual
+  sensor four automatic frames are merged.
+- **Long Exposure uses its own session** with one larger stream. Phones under 7 GB RAM get at most 2560 px on the long side.
+- **Memory:** RAW frames wait in mapped files that are already deleted. Queued photos may hold 1/12 of the RAM (150 to 700 MB) besides iOS's limits of 8 and 14.
+- **White balance presets** are Camera2's own five modes; it has no colour temperature control.
+- **Tap focus ends when the phone turns by 15 degrees.** Android does not report a changed scene as iOS does.
+- **Front camera photos are mirrored like the viewfinder.** On Android JPEG and viewfinder differ otherwise.
+- **No depth camera** takes the place of LiDAR; the aperture effect uses the depth network.
+- **Leaving the app** starts a short foreground service only while photos are still being processed.
+- **Full-resolution sensor mode** (Ultra Pixel, 40 MP and more) is written for phones that offer it to other apps, but no such device was available: untested.
+
+## Lanes 9 and 11 — camera screen, intro, overlays, sound
+
+- **Narrow phones** (below 380 dp, the X300 Pro is one): the LIGHT button shows only its sun, and the lens buttons shrink down to 24 dp. iOS never has less than
+  375 pt. Camera controls keep their size when the system font is enlarged; all other screens follow it.
+- **Zoom blur when switching lenses** is only a setting on iOS: nothing there ever turns the blur on. Same here.
+- **The camera closes while Auri Lab is open** (memory); it stays open under the other pages.
+- **The self-timer button also stops** a running night or long exposure, and the timer's number counts down. Dragging the lever by 18 dp is one second.
+- **Saving a recipe** puts palette, colour, strength and Leica style back to neutral, because the recipe now holds them; iOS applies them twice.
+- **Shutter speed, ISO and manual focus** are hidden on cameras without them; the flash button on cameras without a flash.
+- **The status strip wraps** into a second line instead of squeezing its labels.
+- **No depth camera**, so nothing takes the place of the LiDAR switch.
+- **Sounds** use the media volume. With "Respect Silent Mode" they play only when the ringer is on. Computed intro sounds match the iOS formulas.
+- **The process owns the camera engine**, so photos in the queue survive closing the screen.
+
+## Lane 12 — launch surfaces and release
+
+- **Over the lock screen** the camera works in full, unlike the iOS extension, which only leads to the app. It shows no earlier photos; the Lab, looks,
+  frames and settings ask for the unlock and then open in the app. It closes when it is left.
+- **Camera Control and the Action button** become the system's camera shortcut (`STILL_IMAGE_CAMERA`), a Quick Settings tile and four launcher shortcuts.
+- **No `IMAGE_CAPTURE`:** other apps cannot ask Auri for a single photo. iOS has no counterpart.
+- **Long exposures** carry shutter speed and ISO only when the camera reports them; the lock screen camera was checked against a PIN on the emulator.

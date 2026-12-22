@@ -1,0 +1,24 @@
+#version 310 es
+// Stage 5c (LTM base): Initializes coarsest luminance pyramid level from packed (yS, yL, wS, wL).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uLtmBase; // (yS, yL, wS, wL)
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uCurYOut;
+
+uniform ivec2 uSize;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+    vec4 v = texelFetch(uLtmBase, gid, 0);
+    float wSum = max(v.z + v.w, 1.0e-5);
+    float yBase = (v.z * v.x + v.w * v.y) / wSum;
+    imageStore(uCurYOut, gid, vec4(yBase, yBase, yBase, 1.0));
+}

@@ -1,0 +1,37 @@
+#version 310 es
+// Core Image CIColorMatrix (documented 4x4 row-dot affine transform + bias):
+// Clamps negative RGB outputs to 0.0 (matching iOS ImagePipeline.applyHalation threshold behavior)
+// while preserving extended-range RGB > 1.0 (used by LeicaReferenceAndTone white-balance gains).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec4 uR;
+uniform vec4 uG;
+uniform vec4 uB;
+uniform vec4 uA;
+uniform vec4 uBias;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    vec4 res = vec4(
+        dot(c, uR),
+        dot(c, uG),
+        dot(c, uB),
+        dot(c, uA)
+    ) + uBias;
+    res.rgb = max(res.rgb, vec3(0.0));
+    res.a = clamp(res.a, 0.0, 1.0);
+    imageStore(uOut, gid, res);
+}

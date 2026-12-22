@@ -1,0 +1,24 @@
+#version 310 es
+// Core Image CIExposureAdjust (documented formula): out.rgb = in.rgb * 2^ev.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uEv;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    float gain = exp2(uEv);
+    imageStore(uOut, gid, vec4(c.rgb * gain, c.a));
+}

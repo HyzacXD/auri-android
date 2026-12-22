@@ -1,0 +1,81 @@
+#version 310 es
+// One 3x3 convolution of the night network with bias and optional ReLU; zeros surround the tile.
+// Four channels share a texel; groups of four ("slices") lie side by side in an atlas. Each invocation makes four
+// neighbouring pixels, so that weights and most texels are read once for all of them.
+// NightGpuNetwork replaces "mediump" with "highp" on GPUs whose 16-bit arithmetic is too inaccurate.
+precision mediump float;
+precision highp int;
+
+layout(local_size_x = 4, local_size_y = 8, local_size_z = 1) in;
+
+layout(rgba16f, binding = 0) writeonly uniform mediump image2D uDst;
+layout(binding = 0) uniform mediump sampler2D uSrc;
+// Half floats: per output slice, input slice and texel of the kernel a 4x4 matrix in two elements; then the biases
+layout(std430, binding = 0) readonly buffer Weights { uvec4 weights[]; };
+
+uniform int uEdge;        // tile edge, a multiple of 16
+uniform int uSrcSlices;
+uniform int uSrcColumns;  // slices per atlas row
+uniform int uDstSlices;
+uniform int uDstColumns;
+uniform int uBase;        // first element of this layer
+uniform int uY0;          // first atlas row of this dispatch
+uniform int uRelu;
+
+void main() {
+    ivec2 at = ivec2(int(gl_GlobalInvocationID.x) * 4, int(gl_GlobalInvocationID.y) + uY0);
+    ivec2 cell = at / uEdge;
+    int slice = cell.y * uDstColumns + cell.x;
+    if (cell.x >= uDstColumns || slice >= uDstSlices) {
+        return;
+    }
+    ivec2 p = at - cell * uEdge;
+    bool left = p.x > 0;
+    bool right = p.x + 4 < uEdge;
+
+    uvec4 bias = weights[uBase + uDstSlices * uSrcSlices * 18 + slice];
+    vec4 a0 = vec4(unpackHalf2x16(bias.x), unpackHalf2x16(bias.y));
+    vec4 a1 = a0;
+    vec4 a2 = a0;
+    vec4 a3 = a0;
+
+    int w = uBase + slice * uSrcSlices * 18;
+    for (int s = 0; s < uSrcSlices; s++) {
+        ivec2 q = ivec2(s % uSrcColumns, s / uSrcColumns) * uEdge + p;
+        for (int dy = -1; dy <= 1; dy++, w += 6) {
+            int y = p.y + dy;
+            if (y < 0 || y >= uEdge) {
+                continue;
+            }
+            vec4 t[6];
+            t[0] = left ? texelFetch(uSrc, q + ivec2(-1, dy), 0) : vec4(0.0);
+            t[1] = texelFetch(uSrc, q + ivec2(0, dy), 0);
+            t[2] = texelFetch(uSrc, q + ivec2(1, dy), 0);
+            t[3] = texelFetch(uSrc, q + ivec2(2, dy), 0);
+            t[4] = texelFetch(uSrc, q + ivec2(3, dy), 0);
+            t[5] = right ? texelFetch(uSrc, q + ivec2(4, dy), 0) : vec4(0.0);
+            for (int dx = 0; dx < 3; dx++) {
+                uvec4 u = weights[w + dx * 2];
+                uvec4 v = weights[w + dx * 2 + 1];
+                mat4 m = mat4(
+                    vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)), vec4(unpackHalf2x16(u.z), unpackHalf2x16(u.w)),
+                    vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y)), vec4(unpackHalf2x16(v.z), unpackHalf2x16(v.w))
+                );
+                a0 += m * t[dx];
+                a1 += m * t[dx + 1];
+                a2 += m * t[dx + 2];
+                a3 += m * t[dx + 3];
+            }
+        }
+    }
+    if (uRelu != 0) {
+        a0 = max(a0, vec4(0.0));
+        a1 = max(a1, vec4(0.0));
+        a2 = max(a2, vec4(0.0));
+        a3 = max(a3, vec4(0.0));
+    }
+    imageStore(uDst, at, a0);
+    imageStore(uDst, at + ivec2(1, 0), a1);
+    imageStore(uDst, at + ivec2(2, 0), a2);
+    imageStore(uDst, at + ivec2(3, 0), a3);
+}

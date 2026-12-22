@@ -1,0 +1,191 @@
+#version 310 es
+// Verbatim port of LeicaDaylight.apply per-pixel ramps (classes13.dex) plus iOS vibranceBoost
+// and full-image strip coordinates for radial edge micro-density.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uRedGain;
+uniform float uBlueGain;
+uniform float uNeutralWarmAmp;
+uniform float uIsDaylight;
+uniform float uVibranceBoost;
+uniform vec2 uTileOrigin;
+uniform vec2 uFullSize;
+
+float dl_fade(float a, float b, float x) {
+    float t = clamp((x - a) / max(1e-6, b - a), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    float r0 = px.r * 255.0;
+    float g0 = px.g * 255.0;
+    float b0 = px.b * 255.0;
+
+    // Luminance-preserving red/blue warmth shift
+    float r = r0 * uRedGain;
+    float b = b0 * uBlueGain;
+    float lumaComp = (r0 - r) * 0.2126 + (b0 - b) * 0.0722;
+    r += lumaComp;
+    float g = g0 + lumaComp;
+    b += lumaComp;
+
+    float y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+    // 5 luminance bell weights
+    float wSh  = max(0.0, 1.0 - y / 80.0);
+    float wHi  = max(0.0, (y - 175.0) / 80.0);
+    float d115 = (y - 115.0) / 115.0;
+    float d78  = (y - 78.0) / 78.0;
+    float d172 = (y - 172.0) / 100.0;
+    float wMid = max(0.0, 1.0 - d115 * d115);
+    float wLow = max(0.0, 1.0 - d78 * d78);
+    float wUp  = max(0.0, 1.0 - d172 * d172);
+
+    // Base target luminance curve
+    float yOut = y + 10.0 * wSh * wSh - 6.0 * wLow * wLow + 3.0 * wUp * wUp - 22.0 * wHi * wHi;
+    bool isDay = (uIsDaylight > 0.5);
+    if (isDay) {
+        yOut += 4.0 * wLow * wLow + 5.0 * wUp * wUp + 20.0 * wHi * wHi;
+        yOut = yOut * (0.58 + 0.40 * yOut / 255.0) + 5.0;
+    }
+
+    // Chroma/saturation modulation
+    float cMax = max(r, max(g, b));
+    float cMin = min(r, min(g, b));
+    float sat = dl_fade(18.0, 88.0, cMax - cMin);
+    float hiKeep = 1.0 - dl_fade(120.0, 220.0, y);
+    float hiWarm = dl_fade(80.0, 180.0, y);
+    float rgWarm = dl_fade(20.0, 100.0, r - g);
+    float blueMask = clamp((b - r - 14.0) / 80.0, 0.0, 1.0) * clamp((b - g - 4.0) / 75.0, 0.0, 1.0);
+    float clipMask = dl_fade(220.0, 255.0, cMax);
+
+    float satScale = 1.01
+        + 0.06 * wMid * sat * hiKeep
+        - 0.16 * hiWarm * sat * (1.0 - 0.75 * rgWarm)
+        - 0.18 * blueMask
+        - 0.07 * clipMask * sat;
+
+    if (isDay) {
+        satScale *= max(0.88, yOut / max(1.0, y));
+    }
+
+    if (!isDay) {
+        // Non-daylight / indoor branch
+        yOut += dl_fade(48.0, 98.0, y) * 1.6;
+        yOut -= dl_fade(74.0, 198.0, y) * 5.4;
+        yOut -= dl_fade(178.0, 246.0, y) * 2.4;
+
+        float midWin = dl_fade(46.0, 108.0, y) * (1.0 - dl_fade(170.0, 242.0, y));
+        float estMin = (cMin - y) * satScale + yOut;
+        float estMax = (cMax - y) * satScale + yOut;
+        midWin *= dl_fade(6.0, 40.0, estMin) * (1.0 - dl_fade(223.0, 251.0, estMax));
+
+        // Skin tone protection
+        float skin = dl_fade(5.0, 62.0, r - g) * dl_fade(4.0, 54.0, g - b) * dl_fade(38.0, 220.0, y);
+        midWin *= (1.0 - 0.55 * skin);
+        satScale *= (1.0 - 0.12 * skin);
+
+        // Neutral highlight guard
+        float neuHi = dl_fade(82.0, 238.0, y) * (1.0 - dl_fade(10.0, 42.0, cMax - cMin));
+        midWin *= (1.0 - 0.45 * neuHi);
+
+        satScale *= (1.0 + (1.0 - 0.62 * sat) * 0.22 * midWin);
+        yOut -= midWin * sat * 7.5;
+
+        // Green foliage richness
+        float greenF = dl_fade(-8.0, 44.0, g - r) * dl_fade(8.0, 62.0, g - b) * midWin;
+        r -= greenF * 3.4;
+        g += greenF * 0.929922;
+        b += greenF * 0.8;
+        yOut -= greenF * 1.7;
+
+        // Blue / cyan depth
+        float blueF = dl_fade(8.0, 76.0, b - r) * dl_fade(-8.0, 32.0, b - g) * midWin;
+        yOut -= blueF * 2.0;
+        r += blueF * 1.4;
+        g -= blueF * 0.45;
+        b += blueF * 0.33518;
+
+        // Clean neutral highlights
+        float cMax2 = max(r, max(g, b));
+        float cMin2 = min(r, min(g, b));
+        float hiNeu = (1.0 - dl_fade(10.0, 34.0, cMax2 - cMin2)) * dl_fade(198.0, 242.0, y);
+        yOut += hiNeu * 1.5;
+        satScale *= (1.0 - 0.07 * hiNeu);
+
+        // Deep blue shadows
+        float shBlue = dl_fade(12.0, 52.0, b - r)
+            * dl_fade(-2.0, 18.0, b - g)
+            * dl_fade(42.0, 68.0, y)
+            * (1.0 - dl_fade(96.0, 128.0, y));
+        yOut += shBlue * 0.85;
+        satScale *= (1.0 - 0.10 * shBlue);
+
+        // Radial edge micro-density in full-image coordinates
+        vec2 fullUv = (uTileOrigin + vec2(gid) + vec2(0.5)) / uFullSize;
+        float nx = fullUv.x * 2.0 - 1.0;
+        float ny = fullUv.y * 2.0 - 1.0;
+        float r2 = 0.5 * (nx * nx + ny * ny);
+        float edgeVig = 1.0 - 0.04 * dl_fade(0.16, 1.0, r2) * (1.0 - 0.38 * dl_fade(170.0, 255.0, y));
+        yOut *= edgeVig;
+        satScale *= edgeVig;
+    }
+
+    // Reconstruct RGB from (yOut, satScale)
+    float oR = clamp((r - y) * satScale + yOut, 0.0, 255.0);
+    float oG = clamp((g - y) * satScale + yOut, 0.0, 255.0);
+    float oB = clamp((b - y) * satScale + yOut, 0.0, 255.0);
+
+    // Daylight warm neutral midtone lift + CCT neutral tint
+    if (isDay) {
+        float cSpan = max(oR, max(oG, oB)) - min(oR, min(oG, oB));
+        float neuM = (1.0 - dl_fade(20.0, 55.0, cSpan))
+            * (1.0 - dl_fade(7.0, 25.0, abs(oR - oG)))
+            * dl_fade(50.0, 170.0, yOut)
+            * (1.0 - dl_fade(215.0, 250.0, yOut))
+            * 5.0;
+        oR = clamp(oR + 0.55 * neuM, 0.0, 255.0);
+        oG = clamp(oG + 0.10 * neuM, 0.0, 255.0);
+        oB = clamp(oB - 0.65 * neuM, 0.0, 255.0);
+
+        float y2 = 0.2126 * oR + 0.7152 * oG + 0.0722 * oB;
+        float cSpan2 = max(oR, max(oG, oB)) - min(oR, min(oG, oB));
+        float wTint = (1.0 - dl_fade(16.0, 56.0, cSpan2))
+            * dl_fade(38.0, 95.0, y2)
+            * (1.0 - dl_fade(185.0, 243.0, y2))
+            * uNeutralWarmAmp;
+        wTint = max(0.0, min(wTint, min(254.0 - oR, min(oB - 1.0, (oG - 1.0) / 0.196309))));
+        oR = clamp(oR + wTint, 0.0, 255.0);
+        oG = clamp(oG - wTint * 0.196309, 0.0, 255.0);
+        oB = clamp(oB - wTint, 0.0, 255.0);
+    }
+
+    // Final Leica midtone density sculpt (0.18 daylight / 0.06 indoor)
+    float y3 = 0.2126 * oR + 0.7152 * oG + 0.0722 * oB;
+    float densMask = dl_fade(24.0, 104.0, y3) * (1.0 - 0.78 * dl_fade(184.0, 255.0, y3));
+    float densGain = 1.0 - densMask * (isDay ? 0.18 : 0.06);
+    vec3 outRgb = clamp(vec3(oR, oG, oB) * densGain / 255.0, 0.0, 1.0);
+
+    if (uVibranceBoost > 0.001) {
+        float oy = dot(outRgb, vec3(0.2126, 0.7152, 0.0722));
+        float satW = 1.0 - (max(outRgb.r, max(outRgb.g, outRgb.b)) - min(outRgb.r, min(outRgb.g, outRgb.b)));
+        outRgb = clamp(mix(vec3(oy), outRgb, 1.0 + uVibranceBoost * satW), 0.0, 1.0);
+    }
+
+    imageStore(uOut, gid, vec4(outRgb, px.a));
+}

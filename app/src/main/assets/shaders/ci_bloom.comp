@@ -1,0 +1,32 @@
+#version 310 es
+// Core Image CIBloom (approximation, not verified against Core Image):
+// Screens squared blurred highlights over the original image so deep shadows stay clean and brights bloom softly.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uBlurred;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uIntensity;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 src = texelFetch(uSrc, gid, 0);
+    vec4 blur = texelFetch(uBlurred, gid, 0);
+    vec3 b = max(blur.rgb, vec3(0.0));
+    vec3 glow = clamp(b * b * clamp(uIntensity, 0.0, 2.0), vec3(0.0), vec3(1.0));
+    vec3 base = clamp(src.rgb, vec3(0.0), vec3(1.0));
+    vec3 screened = vec3(1.0) - (vec3(1.0) - base) * (vec3(1.0) - glow);
+    // Preserve extended-range highlights above 1.0
+    vec3 outRgb = max(src.rgb, screened);
+    imageStore(uOut, gid, vec4(outRgb, src.a));
+}

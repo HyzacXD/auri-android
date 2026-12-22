@@ -1,0 +1,58 @@
+#version 310 es
+// Verbatim port of quality80_spatial_detail (SpatialPass.detail in classes32.dex):
+// Edge-tiered noise-gated 3x3 unsharp micro-detail recovery.
+// Halo: 1 row for strip processing.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uGain;
+uniform float uMaxDelta;
+uniform float uNoiseFloor;
+
+const vec3 LUMA_W = vec3(0.2126, 0.7152, 0.0722);
+
+float fetchLuma(ivec2 coord, ivec2 maxCoord) {
+    vec3 rgb = texelFetch(uSrc, clamp(coord, ivec2(0), maxCoord), 0).rgb;
+    return dot(rgb, LUMA_W);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    ivec2 maxCoord = outSize - ivec2(1);
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 c = px.rgb;
+    float cy = dot(c, LUMA_W);
+
+    // 3x3 Gaussian blur luma
+    float blurY =
+        0.25 * cy +
+        0.125 * fetchLuma(gid + ivec2(-1,  0), maxCoord) +
+        0.125 * fetchLuma(gid + ivec2( 1,  0), maxCoord) +
+        0.125 * fetchLuma(gid + ivec2( 0, -1), maxCoord) +
+        0.125 * fetchLuma(gid + ivec2( 0,  1), maxCoord) +
+        0.0625 * fetchLuma(gid + ivec2(-1, -1), maxCoord) +
+        0.0625 * fetchLuma(gid + ivec2( 1, -1), maxCoord) +
+        0.0625 * fetchLuma(gid + ivec2(-1,  1), maxCoord) +
+        0.0625 * fetchLuma(gid + ivec2( 1,  1), maxCoord);
+
+    float detail = cy - blurY;
+    float absD = abs(detail);
+    float gate = smoothstep(uNoiseFloor, uNoiseFloor * 2.5, absD);
+    float tierCap = (cy >= 0.80) ? (4.0 / 255.0) : ((cy >= 0.70) ? (6.0 / 255.0) : uMaxDelta);
+    float tierBlend = (cy >= 0.70) ? 0.55 : 0.75;
+    float delta = clamp(detail * uGain * tierBlend * gate, -tierCap, tierCap);
+
+    imageStore(uOut, gid, vec4(clamp(c + vec3(delta), vec3(0.0), vec3(1.0)), px.a));
+}

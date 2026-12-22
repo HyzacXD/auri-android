@@ -1,0 +1,32 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local configuration & secrets
+local.properties
+*.jks
+*.keystore
+signing.properties
+
+# IDE / editor files
+.idea/
+*.iml
+.DS_Store
+*.swp
+*~
+.cxx/
+.kotlin/
+
+# Private working notes and reference material, kept on the developer's computer only
+/docs/*
+!/docs/DEVIATIONS.md
+/notes/
+/app/src/androidTest/assets/leica_engine/m9_distill.onnx
+/app/src/androidTest/java/com/auri/camera/engine/M9DistillEquivalenceInstrumentedTest.kt
+/app/src/test/java/com/auri/camera/raw/ProbeDngLocalTest.kt

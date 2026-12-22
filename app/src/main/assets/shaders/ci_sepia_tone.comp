@@ -1,0 +1,29 @@
+#version 310 es
+// Core Image CISepiaTone (W3C Filter Effects Level 1 sepia() matrix; approximation, not verified against Core Image).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uIntensity;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    vec3 sepia = vec3(
+        dot(c.rgb, vec3(0.393, 0.769, 0.189)),
+        dot(c.rgb, vec3(0.349, 0.686, 0.168)),
+        dot(c.rgb, vec3(0.272, 0.534, 0.131))
+    );
+    vec3 outRgb = mix(c.rgb, sepia, clamp(uIntensity, 0.0, 1.0));
+    imageStore(uOut, gid, vec4(outRgb, c.a));
+}

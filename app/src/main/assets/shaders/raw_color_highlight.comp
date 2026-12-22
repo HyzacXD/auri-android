@@ -1,0 +1,64 @@
+#version 310 es
+// Stage 1b + Stage 3:
+// - Globally C1-continuous, branch-free 1-/2-/3-channel Highlight Recovery using per-pixel sensor
+//   clip limits (LSC * WB): smoothstep(0.76 * clip, clip, rgb) smoothly lifts saturating channels
+//   toward vMax = max(r, g, b) with zero jumps across 0->1->2->3 clipped transitions and exact
+//   neutral preservation (exact identity below 0.76 * clip).
+// - CameraWB -> linear sRGB 3x3 CCM * postMergeExposureGain (baselineExposure * postRawBoost * burstGain).
+// - Preserves signed linear values (gamut mapping & non-negative clamp happen at tone/OETF stage).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uCamRgb;
+layout(binding = 1) uniform highp sampler2D uLscMap; // RGBA16F (R, G_even, G_odd, B)
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uLinearSrgbOut;
+
+uniform ivec2 uSize;
+uniform ivec2 uFullSize;
+uniform int uStripYOffset;
+uniform int uHasLsc;
+uniform ivec2 uLscSize;
+uniform vec2 uLscOrigin;
+uniform vec2 uLscSpacing;
+uniform vec4 uWbGains;         // (R, G_even, G_odd, B)
+uniform mat3 uCcm;             // Column-major CameraWB -> linear sRGB
+uniform float uBaselineGain;   // 2^baselineExposure * (postRawBoost / 100) * burstExposureGain
+uniform int uHighlightRecover; // 1 = enabled
+
+vec3 clipLimitsAt(int fullX, int fullY) {
+    float wbG = 0.5 * (uWbGains.y + uWbGains.z);
+    vec3 clip = vec3(uWbGains.x, wbG, uWbGains.w);
+    if (uHasLsc != 0) {
+        vec2 uvFull = (vec2(float(fullX), float(fullY)) + 0.5) / vec2(uFullSize);
+        vec2 gridPos = (uvFull - uLscOrigin) / max(uLscSpacing, vec2(1.0e-6));
+        vec2 clamped = clamp(gridPos, vec2(0.0), vec2(uLscSize - 1));
+        vec2 texUv = (clamped + 0.5) / vec2(uLscSize);
+        vec4 lsc = texture(uLscMap, texUv);
+        clip *= vec3(lsc.r, 0.5 * (lsc.g + lsc.b), lsc.a);
+    }
+    return clip;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    vec3 rgb = texelFetch(uCamRgb, gid, 0).rgb;
+
+    if (uHighlightRecover != 0) {
+        vec3 clip = clipLimitsAt(gid.x, gid.y + uStripYOffset);
+        vec3 wClip = smoothstep(clip * 0.76, clip, rgb);
+        float vMax = max(rgb.r, max(rgb.g, rgb.b));
+        rgb = mix(rgb, vec3(vMax), wClip);
+    }
+
+    // CameraWB -> linear sRGB (signed values preserved for unbiased nightRaw & pre-tone denoising)
+    vec3 lin = (uCcm * rgb) * uBaselineGain;
+    imageStore(uLinearSrgbOut, gid, vec4(lin, 1.0));
+}

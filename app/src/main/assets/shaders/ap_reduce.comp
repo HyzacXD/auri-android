@@ -1,0 +1,37 @@
+#version 310 es
+// ApertureShaders.ap_reduce: edge-aware 2x reduction, only averages texels on the same side of a depth edge.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = imageSize(uOut);
+    if (gid.x >= isize.x || gid.y >= isize.y) {
+        return;
+    }
+
+    ivec2 last = textureSize(uSrc, 0) - 1;
+    vec4 t[4];
+    float ref = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        t[k] = texelFetch(uSrc, min(gid * 2 + ivec2(k & 1, k >> 1), last), 0);
+        if (k == 0 || abs(t[k].w) > abs(ref)) {
+            ref = t[k].w;
+        }
+    }
+    vec4 acc = vec4(0.0);
+    float ws = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        float w = exp(-0.8 * abs(t[k].w - ref)) + 1.0e-4;
+        acc += t[k] * w;
+        ws += w;
+    }
+    imageStore(uOut, gid, vec4(acc.rgb / ws, ref));
+}

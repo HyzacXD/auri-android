@@ -1,0 +1,110 @@
+#version 310 es
+// ApertureShaders.ap_composite: sharp original, blurred layer, matched grain, sunstars. Works on any rows of the photo.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uBlurred;
+layout(binding = 2) uniform highp sampler2D uStars;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec2 uFullSize;     // whole photo
+uniform int uRowOffset;     // first row of uSrc in the photo
+uniform float uHighlight;
+uniform float uRayStrength;
+uniform float uGrain;
+uniform float uSeed;
+uniform int uHasBokeh;
+
+float lin1(float v) {
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+vec3 toLinear(vec3 c) {
+    c = clamp(c, vec3(0.0), vec3(1.6));
+    return vec3(lin1(c.r), lin1(c.g), lin1(c.b));
+}
+
+float gam1(float v) {
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+
+vec3 toGamma(vec3 c) {
+    c = max(c, vec3(0.0));
+    return vec3(gam1(c.r), gam1(c.g), gam1(c.b));
+}
+
+float max3(vec3 c) {
+    return max(c.r, max(c.g, c.b));
+}
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Invertible highlight expansion f(m) = m (1 + k m^4) on the largest channel. Invertible matters: a uniformly
+// clipped sky must come back as exactly the same white after blurring.
+vec3 expand(vec3 c, float k) {
+    float m = min(max3(c), 1.6);
+    float m2 = m * m;
+    return c * (1.0 + k * m2 * m2);
+}
+
+vec3 compress(vec3 c, float k) {
+    float y = max3(c);
+    if (y <= 1.0e-5) {
+        return c;
+    }
+    float m = min(y, pow(y / max(k, 1.0e-3), 0.2));
+    for (int i = 0; i < 6; ++i) {
+        float m2 = m * m;
+        float m4 = m2 * m2;
+        m = m - (m * (1.0 + k * m4) - y) / (1.0 + 5.0 * k * m4);
+    }
+    return c * (m / y);
+}
+
+float hash(vec2 p) {
+    vec3 q = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = imageSize(uOut);
+    if (gid.x >= isize.x || gid.y >= isize.y) {
+        return;
+    }
+
+    vec2 at = vec2(gid + ivec2(0, uRowOffset));
+    vec2 uv = (at + 0.5) / uFullSize;
+    vec3 g = texelFetch(uSrc, gid, 0).rgb;
+    if (uHasBokeh != 0) {
+        vec4 b = textureLod(uBlurred, uv, 0.0);
+        float a = clamp(b.w, 0.0, 1.0);
+        if (a > 0.002) {
+            vec3 sharp = expand(toLinear(g), uHighlight);
+            vec3 c = toGamma(min(compress(mix(sharp, b.rgb, a), uHighlight), vec3(1.0)));
+            if (uGrain > 0.0) {
+                vec2 q = at + uSeed;
+                float n = hash(q) + hash(q + 71.7) + hash(q + 153.1) - 1.5;
+                float y = luma(c);
+                c += n * 2.0 * uGrain * a * (0.35 + 0.65 * (1.0 - y)) * smoothstep(0.0, 0.06, y);
+            }
+            g = c;
+        }
+    }
+    if (uRayStrength > 0.0) {
+        vec3 s = textureLod(uStars, uv, 0.0).rgb * uRayStrength;
+        if (max3(s) > 0.0005) {
+            vec3 lin = min(toLinear(g), vec3(1.0));
+            g = toGamma(1.0 - (1.0 - lin) * exp(-s));
+        }
+    }
+    imageStore(uOut, gid, vec4(g, 1.0));
+}

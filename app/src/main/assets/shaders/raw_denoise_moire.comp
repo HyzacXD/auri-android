@@ -1,0 +1,210 @@
+#version 310 es
+// Stage 5a: Multi-scale a-trous edge-preserving Chroma NR + Moire reduction + optional Luma NR.
+// - Uses propagated YCoCg noise profile (after WB, post-merge gain, CCM, and local LSC!).
+// - Centers chroma range kernel on the local 3x3 component-wise MEDIAN chroma (kills high-ISO
+//   speckle without blurring across sharp or isoluminant color edges).
+// - Runs at dilation uStep = 1, 2, 4 (17x17 effective support) while leaving luminance Y strictly
+//   untouched when uLumaNr <= 0 (processZero, nightRaw, and chroma-only a-trous passes).
+// - Preserves signed linear values (no max(0) clamp here).
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uLinRgb;
+layout(binding = 1) uniform highp sampler2D uLscMap; // RGBA16F (R, G_even, G_odd, B)
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uSize;
+uniform ivec2 uFullSize;
+uniform int uStripYOffset;
+uniform int uHasLsc;
+uniform ivec2 uLscSize;
+uniform vec2 uLscOrigin;
+uniform vec2 uLscSpacing;
+uniform int uStep;        // A-trous dilation step: 1, 2, or 4
+uniform float uMoireAmount;
+uniform float uChromaNr;
+uniform float uChromaMix; // Per-pass blend factor [0, 1]
+uniform float uLumaNr;
+uniform vec3 uNoiseS;     // Propagated (sY, sCo, sCg)
+uniform vec3 uNoiseO;     // Propagated (oY, oCo, oCg)
+uniform float uInvSqrtN;  // 1.0 / sqrt(mergedFrames)
+
+vec3 rgbToYCoCg(vec3 c) {
+    float co = 0.5 * (c.r - c.b);
+    float tmp = c.b + co;
+    float cg = 0.5 * (c.g - tmp);
+    float y = tmp + cg;
+    return vec3(y, co, cg);
+}
+
+vec3 yCoCgToRgb(vec3 ycc) {
+    float tmp = ycc.x - ycc.z;
+    return vec3(tmp + ycc.y, ycc.x + ycc.z, tmp - ycc.y);
+}
+
+float median9(float v[9]) {
+    // Insertion sort 9 floats -> return v[4]
+    for (int i = 1; i < 9; i++) {
+        float key = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > key) {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = key;
+    }
+    return v[4];
+}
+
+float lscGainAt(int fullX, int fullY) {
+    if (uHasLsc == 0) return 1.0;
+    vec2 uvFull = (vec2(float(fullX), float(fullY)) + 0.5) / vec2(uFullSize);
+    vec2 gridPos = (uvFull - uLscOrigin) / max(uLscSpacing, vec2(1.0e-6));
+    vec2 clamped = clamp(gridPos, vec2(0.0), vec2(uLscSize - 1));
+    vec2 texUv = (clamped + 0.5) / vec2(uLscSize);
+    vec4 lsc = texture(uLscMap, texUv);
+    return 0.25 * (lsc.r + lsc.g + lsc.b + lsc.a);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    vec4 centerRgba = texelFetch(uLinRgb, gid, 0);
+    if (uMoireAmount <= 1.0e-5 && uChromaNr <= 1.0e-5 && uLumaNr <= 1.0e-5) {
+        imageStore(uOut, gid, centerRgba);
+        return;
+    }
+
+    vec3 cYcc = rgbToYCoCg(centerRgba.rgb);
+    float yCenter = cYcc.x;
+    vec2 cCenter = cYcc.yz;
+
+    // 1. Pre-filtered 3x3 guide: Gaussian-mean luminance + exact 3x3 median chroma
+    //    (centers chroma range kernel off the noisy pixel while staying razor-sharp on edges!)
+    float coArr[9];
+    float cgArr[9];
+    float yGuideSum = 0.0;
+    float yGuideW = 0.0;
+    float yAvg3 = 0.0;
+    vec2 cAvg3 = vec2(0.0);
+    int kIdx = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+        int ny = clamp(gid.y + dy, 0, uSize.y - 1);
+        for (int dx = -1; dx <= 1; dx++) {
+            int nx = clamp(gid.x + dx, 0, uSize.x - 1);
+            vec3 nycc = rgbToYCoCg(texelFetch(uLinRgb, ivec2(nx, ny), 0).rgb);
+            float gw = (dx == 0 && dy == 0) ? 4.0 : ((dx == 0 || dy == 0) ? 2.0 : 1.0);
+            yGuideSum += nycc.x * gw;
+            yGuideW += gw;
+            yAvg3 += nycc.x;
+            cAvg3 += nycc.yz;
+            coArr[kIdx] = nycc.y;
+            cgArr[kIdx] = nycc.z;
+            kIdx++;
+        }
+    }
+    float yGuide = yGuideSum / yGuideW;
+    vec2 cGuide = vec2(median9(coArr), median9(cgArr));
+    yAvg3 /= 9.0;
+    cAvg3 /= 9.0;
+
+    // 2. Propagated YCoCg noise standard deviations (including WB, post-merge gain, CCM, local LSC)
+    float lscMul = lscGainAt(gid.x, gid.y + uStripYOffset);
+    float yPos = max(yGuide, 0.0);
+    float sigY  = sqrt(max(uNoiseS.x * lscMul * yPos + uNoiseO.x * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
+    float sigCo = sqrt(max(uNoiseS.y * lscMul * yPos + uNoiseO.y * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
+    float sigCg = sqrt(max(uNoiseS.z * lscMul * yPos + uNoiseO.z * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
+
+    // Optional Nyquist moire gate (runs on step == 1)
+    float moireGate = 0.0;
+    if (uMoireAmount > 1.0e-5) {
+        float hfLuma = abs(yCenter - yAvg3) / max(abs(yAvg3), 0.05);
+        float hfChroma = length(cCenter - cAvg3) / max(abs(yAvg3), 0.05);
+        moireGate = uMoireAmount * smoothstep(0.03, 0.16, hfLuma) * smoothstep(0.02, 0.12, hfChroma);
+    }
+
+    // 3. 5x5 A-trous starlet edge-preserving filter at dilation uStep
+    float w1d[5];
+    w1d[0] = 0.0625;
+    w1d[1] = 0.25;
+    w1d[2] = 0.375;
+    w1d[3] = 0.25;
+    w1d[4] = 0.0625;
+
+    // Tight noise-scaled edge-stopping sigmas (NO large signal-proportional chroma floor so low-noise
+    // color edges stay razor-sharp with < 1 px bleed, while high-ISO speckles collapse cleanly!)
+    float sigYGuide = max(1.0e-4, 2.6 * sigY + 0.025 * yPos);
+    float inv2SigY2 = 1.0 / (2.0 * sigYGuide * sigYGuide);
+
+    float cScale = (1.8 + 4.5 * uChromaNr);
+    float sigCoR = max(1.0e-4, cScale * sigCo);
+    float sigCgR = max(1.0e-4, cScale * sigCg);
+    float inv2SigCo2 = 1.0 / (2.0 * sigCoR * sigCoR);
+    float inv2SigCg2 = 1.0 / (2.0 * sigCgR * sigCgR);
+
+    float sigL = max(1.0e-4, (1.4 + 3.2 * uLumaNr) * sigY);
+    float inv2SigL2 = 1.0 / (2.0 * sigL * sigL);
+
+    vec2 chromaSum = vec2(0.0);
+    float chromaW = 0.0;
+    vec2 moireSum = vec2(0.0);
+    float moireW = 0.0;
+    float lumaSum = 0.0;
+    float lumaW = 0.0;
+
+    int stepPx = max(1, uStep);
+    for (int dy = -2; dy <= 2; dy++) {
+        int ny = clamp(gid.y + dy * stepPx, 0, uSize.y - 1);
+        float wy = w1d[dy + 2];
+        for (int dx = -2; dx <= 2; dx++) {
+            int nx = clamp(gid.x + dx * stepPx, 0, uSize.x - 1);
+            float wSp = wy * w1d[dx + 2];
+
+            vec3 nycc = rgbToYCoCg(texelFetch(uLinRgb, ivec2(nx, ny), 0).rgb);
+
+            if (uChromaNr > 1.0e-5) {
+                float dY = nycc.x - yGuide;
+                float dCo = nycc.y - cGuide.x;
+                float dCg = nycc.z - cGuide.y;
+                float wC = wSp * exp(-(dY * dY) * inv2SigY2 - (dCo * dCo) * inv2SigCo2 - (dCg * dCg) * inv2SigCg2);
+                chromaSum += nycc.yz * wC;
+                chromaW += wC;
+            }
+            if (moireGate > 1.0e-5) {
+                moireSum += nycc.yz * wSp;
+                moireW += wSp;
+            }
+            if (uLumaNr > 1.0e-5) {
+                float dYl = nycc.x - yCenter;
+                float wL = wSp * exp(-(dYl * dYl) * inv2SigL2);
+                lumaSum += nycc.x * wL;
+                lumaW += wL;
+            }
+        }
+    }
+
+    vec2 outChroma = cCenter;
+    if (uChromaNr > 1.0e-5 && chromaW > 1.0e-6) {
+        outChroma = mix(outChroma, chromaSum / chromaW, clamp(uChromaMix, 0.0, 1.0));
+    }
+    if (moireGate > 1.0e-5 && moireW > 1.0e-6) {
+        outChroma = mix(outChroma, moireSum / moireW, clamp(moireGate, 0.0, 0.9));
+    }
+
+    // Strict luminance invariance when uLumaNr <= 0 (processZero, nightRaw, chroma-only passes)
+    float outY = yCenter;
+    if (uLumaNr > 1.0e-5 && lumaW > 1.0e-6) {
+        float lMix = clamp(uLumaNr * 2.2, 0.0, 0.85);
+        outY = mix(yCenter, lumaSum / lumaW, lMix);
+    }
+
+    vec3 outRgb = yCoCgToRgb(vec3(outY, outChroma.x, outChroma.y));
+    imageStore(uOut, gid, vec4(outRgb, centerRgba.a));
+}

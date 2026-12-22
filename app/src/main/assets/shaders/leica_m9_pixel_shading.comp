@@ -1,0 +1,47 @@
+#version 310 es
+// Verbatim port of m9::leicaPixel 8-float sigmoid optical shading stage (LeicaReferenceAndTone.swift)
+// using full-image coordinates for strip-consistent radial shading and dither.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec4 uP03;
+uniform vec4 uP47;
+uniform float uStrength;
+uniform vec2 uTileOrigin;
+uniform vec2 uFullSize;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 rgb = px.rgb;
+
+    vec2 uv = (uTileOrigin + vec2(gid) + vec2(0.5)) / uFullSize;
+    vec2 centered = (uv - vec2(0.5)) * 2.0;
+    float noise = fract(sin(dot(uv, vec2(12.9898, 78.233))) * 43758.5453) * 0.04 * uP03.z;
+    float r = length(centered) + noise;
+
+    float denom = uP03.y - uP03.x;
+    float t = clamp((r - uP03.x) / (abs(denom) > 1e-5 ? denom : -1.0), 0.0, 1.0);
+    float s = t * t * (3.0 - 2.0 * t);
+
+    float yCtrl = 0.499 * rgb.r + 0.387 * rgb.g + 0.114 * rgb.b;
+    float yLuma = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+    float sig = uP47.w + uP47.z / (1.0 + exp(clamp(uP47.x * (uP47.y - yCtrl), -80.0, 80.0)));
+    float factor = uP03.w * (sig + s * (1.0 - sig)) - 1.0;
+
+    vec3 shaded = clamp(rgb + vec3(yLuma * factor), 0.0, 1.0);
+    vec3 outRgb = mix(rgb, shaded, clamp(uStrength, 0.0, 1.0));
+    imageStore(uOut, gid, vec4(outRgb, px.a));
+}

@@ -1,0 +1,92 @@
+#version 310 es
+// Verbatim port of native_light (NativeLightCore.swift):
+// Guided-filter log2 luminance base field evaluated at full resolution with soft stop limits
+// and hue-preserving highlight desaturation.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+layout(std430, binding = 0) readonly buffer FieldBuf {
+    vec2 field[];
+};
+
+uniform float uAmount;
+uniform float uPivot;
+uniform float uShadowLimit;
+uniform float uLightLimit;
+uniform int uFieldWidth;
+uniform int uFieldHeight;
+
+// Full-image strip coordinates (defaults to output dimensions and 0,0 for whole images)
+uniform int uFullWidth;
+uniform int uFullHeight;
+uniform int uOffsetX;
+uniform int uOffsetY;
+
+float nl_to_linear(float v) {
+    v = max(v, 0.0);
+    return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+float nl_to_srgb(float v) {
+    v = max(v, 0.0);
+    return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    int fullW = (uFullWidth > 0) ? uFullWidth : outSize.x;
+    int fullH = (uFullHeight > 0) ? uFullHeight : outSize.y;
+    ivec2 fullGid = gid + ivec2(uOffsetX, uOffsetY);
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 lin = vec3(nl_to_linear(px.r), nl_to_linear(px.g), nl_to_linear(px.b));
+    vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+    float luma = min(dot(lin, weights), 1.0);
+
+    // Brightness of the surroundings, following edges
+    int fw = uFieldWidth;
+    int fh = uFieldHeight;
+    float fx = clamp((float(fullGid.x) + 0.5) / float(fullW) * float(fw) - 0.5, 0.0, float(fw - 1));
+    float fy = clamp((float(fullGid.y) + 0.5) / float(fullH) * float(fh) - 0.5, 0.0, float(fh - 1));
+    int x0 = int(fx);
+    int y0 = int(fy);
+    int x1 = min(x0 + 1, fw - 1);
+    int y1 = min(y0 + 1, fh - 1);
+    float tx = fx - float(x0);
+    float ty = fy - float(y0);
+    vec2 top = field[y0 * fw + x0] * (1.0 - tx) + field[y0 * fw + x1] * tx;
+    vec2 bottom = field[y1 * fw + x0] * (1.0 - tx) + field[y1 * fw + x1] * tx;
+    vec2 ab = top * (1.0 - ty) + bottom * ty;
+    float base = ab.x * log2(max(luma, 1.0 / 1024.0)) + ab.y;
+
+    // Move away from pivot with a soft limit in both directions
+    float stops = uAmount * (base - uPivot);
+    float limit = (stops < 0.0) ? uShadowLimit : uLightLimit;
+    stops = stops / (1.0 + abs(stops) / limit);
+
+    // Exact gain in the shadows, easing off towards white
+    float gain = exp(stops * 0.69314718);
+    float ratio = gain / (1.0 + (gain - 1.0) * luma);
+    vec3 rgb = lin * ratio;
+
+    // Fade towards white instead of clipping one channel (preserves hue)
+    float y = luma * ratio;
+    float top3 = max(rgb.r, max(rgb.g, rgb.b));
+    if (top3 > 1.0) {
+        rgb = vec3(y) + (rgb - vec3(y)) * ((1.0 - y) / max(top3 - y, 1e-5));
+    }
+
+    imageStore(uOut, gid, vec4(nl_to_srgb(rgb.r), nl_to_srgb(rgb.g), nl_to_srgb(rgb.b), px.a));
+}

@@ -1,0 +1,131 @@
+#version 310 es
+// 4-level coarse-to-fine pyramid tile alignment (Hasinoff et al. 2016) with noise-relative cost
+// normalization from SENSOR_NOISE_PROFILE so dark scenes align accurately while flat noise-only
+// tiles prefer zero / parent motion instead of random vectors.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRef;
+layout(binding = 1) uniform highp sampler2D uAlt;
+layout(binding = 2) uniform highp sampler2D uPrevFlow;
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uFlowOut;
+
+uniform ivec2 uGridSize;
+uniform ivec2 uLevelSize;
+uniform int uTileStepQ;
+uniform int uPatchRad;
+uniform int uSearchRad;
+uniform int uStepPx;
+uniform int uHasPrev;
+uniform int uUseL1;
+uniform float uLevelScale;     // float(levelW) / float(quadW)
+uniform float uPrevToCurScale; // float(levelW) / float(prevLevelW)
+uniform float uNoiseS;         // Mean shot noise S from SENSOR_NOISE_PROFILE
+uniform float uNoiseO;         // Mean read noise O from SENSOR_NOISE_PROFILE
+
+float evalCost(ivec2 center, ivec2 off, int rad, int stepPx) {
+    float err = 0.0;
+    float cnt = 0.0;
+    for (int dy = -rad; dy < rad; dy += stepPx) {
+        int ry = center.y + dy;
+        int ay = ry + off.y;
+        if (ry < 0 || ry >= uLevelSize.y || ay < 0 || ay >= uLevelSize.y) continue;
+        for (int dx = -rad; dx < rad; dx += stepPx) {
+            int rx = center.x + dx;
+            int ax = rx + off.x;
+            if (rx < 0 || rx >= uLevelSize.x || ax < 0 || ax >= uLevelSize.x) continue;
+            float vr = texelFetch(uRef, ivec2(rx, ry), 0).r;
+            float va = texelFetch(uAlt, ivec2(ax, ay), 0).r;
+            float d = vr - va;
+            err += (uUseL1 != 0) ? abs(d) : (d * d);
+            cnt += 1.0;
+        }
+    }
+    if (cnt < 4.0) return 1.0e20;
+    return err / cnt;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uGridSize.x || gid.y >= uGridSize.y) {
+        return;
+    }
+
+    vec2 quadCenter = (vec2(gid) + 0.5) * float(uTileStepQ);
+    ivec2 center = clamp(ivec2(floor(quadCenter * uLevelScale + 0.5)), ivec2(0), uLevelSize - 1);
+    int stepPx = max(1, uStepPx);
+
+    // Measure local reference tile mean and spatial variance to normalize costs relative to noise
+    float refSum = 0.0;
+    float refSum2 = 0.0;
+    float refCnt = 0.0;
+    for (int dy = -uPatchRad; dy < uPatchRad; dy += stepPx) {
+        int ry = center.y + dy;
+        if (ry < 0 || ry >= uLevelSize.y) continue;
+        for (int dx = -uPatchRad; dx < uPatchRad; dx += stepPx) {
+            int rx = center.x + dx;
+            if (rx < 0 || rx >= uLevelSize.x) continue;
+            float vr = texelFetch(uRef, ivec2(rx, ry), 0).r;
+            refSum += vr;
+            refSum2 += vr * vr;
+            refCnt += 1.0;
+        }
+    }
+    float muTile = (refCnt > 0.0) ? (refSum / refCnt) : 0.0;
+    float tileVar = (refCnt > 0.0) ? max(0.0, refSum2 / refCnt - muTile * muTile) : 0.0;
+
+    // Expected noise variance of 2x2 Bayer average shrunk by pyramid level area (uLevelScale^2)
+    float varLvl = max((uNoiseS * max(muTile, 0.0) + uNoiseO) * 0.25 * (uLevelScale * uLevelScale), 1.0e-12);
+    // Expected difference cost for pure noise between two identically noisy frames
+    float noiseCostScale = (uUseL1 != 0)
+        ? max(1.128379 * sqrt(varLvl), 1.0e-7)
+        : max(2.0 * varLvl, 1.0e-12);
+    float invNoiseCost = 1.0 / noiseCostScale;
+
+    // Texture SNR: ~1.0 on flat noise-only tiles, >> 2.0 on real texture even at signal scale 0.005
+    float snr = tileVar / varLvl;
+    // Strong zero/parent preference on flat noise-only tiles; tiny relative tie-breaker on texture
+    float regWeight = mix(1.0, 0.0015, smoothstep(1.2, 2.8, snr));
+
+    ivec2 baseOff = ivec2(0, 0);
+    if (uHasPrev != 0) {
+        vec2 f0 = texelFetch(uPrevFlow, gid, 0).xy * uPrevToCurScale;
+        ivec2 cands[5];
+        cands[0] = ivec2(round(f0));
+        cands[1] = ivec2(round(texelFetch(uPrevFlow, clamp(gid + ivec2(-1, 0), ivec2(0), uGridSize - 1), 0).xy * uPrevToCurScale));
+        cands[2] = ivec2(round(texelFetch(uPrevFlow, clamp(gid + ivec2( 1, 0), ivec2(0), uGridSize - 1), 0).xy * uPrevToCurScale));
+        cands[3] = ivec2(round(texelFetch(uPrevFlow, clamp(gid + ivec2( 0,-1), ivec2(0), uGridSize - 1), 0).xy * uPrevToCurScale));
+        cands[4] = ivec2(round(texelFetch(uPrevFlow, clamp(gid + ivec2( 0, 1), ivec2(0), uGridSize - 1), 0).xy * uPrevToCurScale));
+
+        float bestHyp = 1.0e30;
+        for (int i = 0; i < 5; i++) {
+            float c = evalCost(center, cands[i], uPatchRad, stepPx) * invNoiseCost;
+            if (i > 0) c += 0.008; // dimensionless relative tie-breaker preferring own parent
+            if (c < bestHyp) {
+                bestHyp = c;
+                baseOff = cands[i];
+            }
+        }
+    }
+
+    ivec2 bestOff = baseOff;
+    float bestCost = 1.0e30;
+    for (int sy = -uSearchRad; sy <= uSearchRad; sy++) {
+        for (int sx = -uSearchRad; sx <= uSearchRad; sx++) {
+            ivec2 cand = baseOff + ivec2(sx, sy);
+            // Regularize deviation from baseOff (zero at L3, parent/neighbor at L2..L0) in SNR units
+            float d2 = float(sx * sx + sy * sy);
+            float c = evalCost(center, cand, uPatchRad, stepPx) * invNoiseCost + regWeight * d2;
+            if (c < bestCost) {
+                bestCost = c;
+                bestOff = cand;
+            }
+        }
+    }
+
+    imageStore(uFlowOut, gid, vec4(float(bestOff.x), float(bestOff.y), bestCost, 1.0));
+}

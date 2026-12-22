@@ -1,0 +1,106 @@
+#version 310 es
+// How far each anchor pixel may trust the moving frame: 3x3 patch + highlight difference, Tukey biweight.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uAnchor;  // sRGB rows from uAnchorTexY0 on
+layout(binding = 1) uniform highp sampler2D uMov;     // sRGB rows from uMovY0 on, filtered
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uMap;         // anchor pixel -> moving pixel
+uniform int uAnchorY0;
+uniform int uAnchorTexY0;
+uniform int uAnchorHeight;
+uniform int uMovY0;
+uniform int uMovHeight;    // full
+uniform float uGain;
+uniform float uPatchThr;
+
+float dec(float v) {
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+// sRGB code value after the exposure gain; keeps growing past white so clipped highlights still differ
+float eq1(float v) {
+    if (uGain == 1.0) {
+        return v * 255.0;
+    }
+    float l = dec(v) * uGain;
+    float g = l <= 0.0031308 ? l * 12.92 : 1.055 * pow(l, 1.0 / 2.4) - 0.055;
+    return l <= 1.0 ? g * 255.0 : 255.0 + (l - 1.0) * 180.0;
+}
+
+float max3(vec3 c) {
+    return max(c.x, max(c.y, c.z));
+}
+
+vec3 anchorAt(int x, int y) {
+    x = clamp(x, 0, textureSize(uAnchor, 0).x - 1);
+    y = clamp(y, 0, uAnchorHeight - 1) - uAnchorTexY0;
+    return texelFetch(uAnchor, ivec2(x, y), 0).rgb;
+}
+
+vec2 toMoving(int x, int y) {
+    vec3 h = uMap * vec3(float(x), float(y), 1.0);
+    return h.xy / h.z;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    int cx = gid.x;
+    int cy = gid.y + uAnchorY0;
+    vec2 movSize = vec2(textureSize(uMov, 0));
+    vec2 centre = toMoving(cx, cy);
+    // Outside the moving frame there is nothing to add
+    if (!(centre.x >= 0.0 && centre.y >= 0.0 && centre.x <= movSize.x - 1.0 && centre.y <= float(uMovHeight) - 1.0)) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
+    }
+    vec3 n[25];
+    for (int j = 0; j < 5; j++) {
+        for (int i = 0; i < 5; i++) {
+            n[j * 5 + i] = anchorAt(cx + i - 2, cy + j - 2) * 255.0;
+        }
+    }
+    // Reading the moving frame between its pixels blurs fine detail by up to f(1-f) times the local curvature. That
+    // difference is what super-resolution feeds on, so it must not count as movement.
+    vec2 f = centre - floor(centre);
+    vec2 e = f * (1.0 - f);
+    float patchSum = 0.0;
+    float cDiff = 0.0;
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            int c = (j + 1) * 5 + i + 1;
+            vec3 a = n[c] / 255.0;
+            vec3 soft = abs(n[c - 1] + n[c + 1] - n[c] * 2.0) * e.x + abs(n[c - 5] + n[c + 5] - n[c] * 2.0) * e.y;
+            vec2 q = toMoving(cx + i - 1, cy + j - 1);
+            q.y = clamp(q.y - float(uMovY0), 0.0, movSize.y - 1.0);
+            vec3 m = textureLod(uMov, (q + 0.5) / movSize, 0.0).rgb;
+            vec3 d = max(abs(vec3(eq1(m.x), eq1(m.y), eq1(m.z)) - n[c]) - soft, vec3(0.0));
+            patchSum += d.x + d.y + d.z;
+            if (i == 1 && j == 1) {
+                cDiff = max3(d);
+                if (max(max3(a), max3(m)) >= 0.882) {
+                    vec3 la = vec3(dec(a.x), dec(a.y), dec(a.z));
+                    vec3 lm = vec3(dec(m.x), dec(m.y), dec(m.z)) * uGain;
+                    cDiff = max(cDiff, max3(max(abs(lm - la) * 255.0 - soft, vec3(0.0))));
+                }
+            }
+        }
+    }
+    float grad = max3(abs(n[13] - n[11]) + abs(n[17] - n[7]));
+    float tighten = 1.0 / (1.0 + grad / 36.0);
+    float luma = dot(n[12], vec3(0.299, 0.587, 0.114));
+    float thr = max(5.0, uPatchThr * sqrt(1.0 + luma / 255.0) * (0.45 + 0.55 * tighten));
+    float r = max(patchSum / 27.0, cDiff * 0.78) / (thr * 1.30);
+    float t = max(0.0, 1.0 - r * r);
+    imageStore(uOut, gid, vec4(t * t, 0.0, 0.0, 0.0));
+}

@@ -1,0 +1,216 @@
+#version 310 es
+// Verbatim port of cameralook_tone_film (LeicaReferenceAndTone.swift / classes19.dex):
+// CLU1 tetrahedral 3D LUT + domain min/max -> RGB/Luma curves -> ToneMath.intensify
+// -> ToneMath.film clarity, radial vignette, and 3-band shadows/midtones/highlights grain.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+layout(std430, binding = 0) readonly buffer LumaLutBuf {
+    float lumaLut[256];
+};
+
+layout(std430, binding = 1) readonly buffer RgbLutBuf {
+    float rgbLut[256];
+};
+
+layout(std430, binding = 2) readonly buffer CluLutBuf {
+    float cluLut[];
+};
+
+uniform float uClarity;
+uniform float uVignette;
+uniform float uMidpoint;
+uniform float uGrain;
+uniform float uShadows;
+uniform float uMidtones;
+uniform float uHighlights;
+uniform float uGrainSize;
+uniform float uRoughness;
+uniform float uColorVariation;
+uniform float uParamStrength;
+uniform float uUserStrength;
+uniform vec3 uMinDomain;
+uniform vec3 uInvSpan;
+uniform uint uLutDim;
+uniform uint uUseLut;
+uniform uint uSeed;
+
+// Full-image strip coordinates (defaults to output dimensions and 0,0 for whole images)
+uniform int uFullWidth;
+uniform int uFullHeight;
+uniform int uOffsetX;
+uniform int uOffsetY;
+
+float sample_luma_lut256(float v) {
+    float pos = clamp(v, 0.0, 1.0) * 255.0;
+    int i0 = min(254, int(pos));
+    float f = pos - float(i0);
+    return mix(lumaLut[i0], lumaLut[i0 + 1], f);
+}
+
+float sample_rgb_lut256(float v) {
+    float pos = clamp(v, 0.0, 1.0) * 255.0;
+    int i0 = min(254, int(pos));
+    float f = pos - float(i0);
+    return mix(rgbLut[i0], rgbLut[i0 + 1], f);
+}
+
+// Exact ToneTable.map 6-tetrahedron CLU1 interpolation (B-major RGBA float32 SSBO)
+vec3 sample_clu1_tetrahedral(uint n, vec3 rgb, vec3 minD, vec3 invSpan) {
+    vec3 norm = clamp((rgb - minD) * invSpan, vec3(0.0), vec3(1.0)) * float(n - 1u);
+    uint r0 = min(n - 2u, uint(norm.r));
+    uint g0 = min(n - 2u, uint(norm.g));
+    uint b0 = min(n - 2u, uint(norm.b));
+    float fr = norm.r - float(r0);
+    float fg = norm.g - float(g0);
+    float fb = norm.b - float(b0);
+
+    uint strideG = n * 4u;
+    uint strideB = n * n * 4u;
+    uint base = r0 * 4u + g0 * strideG + b0 * strideB;
+
+    vec3 c000 = vec3(cluLut[base], cluLut[base + 1u], cluLut[base + 2u]);
+    uint i111 = base + 4u + strideG + strideB;
+    vec3 c111 = vec3(cluLut[i111], cluLut[i111 + 1u], cluLut[i111 + 2u]);
+
+    uint i1;
+    uint i2;
+    float w1;
+    float w2;
+    float w3;
+    if (fr >= fg) {
+        if (fg >= fb) {
+            i1 = base + 4u;
+            i2 = base + 4u + strideG;
+            w1 = fr; w2 = fg; w3 = fb;
+        } else if (fr >= fb) {
+            i1 = base + 4u;
+            i2 = base + 4u + strideB;
+            w1 = fr; w2 = fb; w3 = fg;
+        } else {
+            i1 = base + strideB;
+            i2 = base + 4u + strideB;
+            w1 = fb; w2 = fr; w3 = fg;
+        }
+    } else {
+        if (fr >= fb) {
+            i1 = base + strideG;
+            i2 = base + 4u + strideG;
+            w1 = fg; w2 = fr; w3 = fb;
+        } else if (fg >= fb) {
+            i1 = base + strideG;
+            i2 = base + strideG + strideB;
+            w1 = fg; w2 = fb; w3 = fr;
+        } else {
+            i1 = base + strideB;
+            i2 = base + strideG + strideB;
+            w1 = fb; w2 = fg; w3 = fr;
+        }
+    }
+    vec3 c1 = vec3(cluLut[i1], cluLut[i1 + 1u], cluLut[i1 + 2u]);
+    vec3 c2 = vec3(cluLut[i2], cluLut[i2 + 1u], cluLut[i2 + 2u]);
+    return clamp((1.0 - w1) * c000 + (w1 - w2) * c1 + (w2 - w3) * c2 + w3 * c111, vec3(0.0), vec3(1.0));
+}
+
+// Soft-headroom asymptotic boost without hard clipping (ToneMath.intensify)
+float tone_intensify(float orig, float curved, float strength) {
+    float s = clamp(strength, 1.0, 1.8) - 1.0;
+    float d = s * (curved - orig);
+    float room = (d >= 0.0) ? (1.0 - curved) : curved;
+    if (room > 1e-6) {
+        curved += (d * room) / (room + abs(d));
+    }
+    return clamp(curved, 0.0, 1.0);
+}
+
+float tone_hash(int x, int y, uint seed) {
+    uint h = (uint(x) * 374761393u) ^ (uint(y) * 668265263u) ^ (seed * 1442695041u);
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h ^= (h >> 16u);
+    return (float(h & 0x00FFFFFFu) / 8388607.5) - 1.0;
+}
+
+float tone_noise(ivec2 fullGid, uint seed, float size, float roughness) {
+    float sc = max(1.0, size);
+    int gx = int(floor(float(fullGid.x) / sc));
+    int gy = int(floor(float(fullGid.y) / sc));
+    float n1 = tone_hash(gx, gy, seed);
+    float n2 = tone_hash(fullGid.x, fullGid.y, seed ^ 0x517cc1b7u);
+    return mix(n1, n2, clamp(roughness / 100.0, 0.0, 1.0));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    int fullW = (uFullWidth > 0) ? uFullWidth : outSize.x;
+    int fullH = (uFullHeight > 0) ? uFullHeight : outSize.y;
+    ivec2 fullGid = gid + ivec2(uOffsetX, uOffsetY);
+
+    vec4 px = texelFetch(uSrc, gid, 0);
+    vec3 orig = px.rgb;
+
+    // 0. Exact CLU1 tetrahedral 3D LUT lookup
+    vec3 c = (uUseLut != 0u && uLutDim >= 2u)
+        ? sample_clu1_tetrahedral(uLutDim, orig, uMinDomain, uInvSpan)
+        : orig;
+
+    // 1. RGB + Luma piecewise ToneCatalog curves + ToneMath.intensify
+    c = vec3(
+        sample_rgb_lut256(c.r),
+        sample_rgb_lut256(c.g),
+        sample_rgb_lut256(c.b)
+    );
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float yCurved = sample_luma_lut256(y);
+    c = (y > 1e-6) ? clamp(c * (yCurved / y), vec3(0.0), vec3(1.0)) : vec3(clamp(yCurved, 0.0, 1.0));
+    if (uUseLut != 0u) {
+        c = vec3(
+            tone_intensify(orig.r, c.r, uParamStrength),
+            tone_intensify(orig.g, c.g, uParamStrength),
+            tone_intensify(orig.b, c.b, uParamStrength)
+        );
+    }
+    y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+
+    // 2. Clarity micro-offset
+    float clr = clamp(uClarity, -20.0, 0.0) / 100.0;
+    float clrDelta = (y - 1.0) * clr;
+
+    // 3. Radial vignette (full-image coordinates for strip invariance)
+    float nx = (2.0 * float(fullGid.x) + 1.0 - float(fullW)) / float(max(1, fullW));
+    float ny = (2.0 * float(fullGid.y) + 1.0 - float(fullH)) / float(max(1, fullH));
+    float r2 = 0.5 * (nx * nx + ny * ny);
+    float mp = clamp(uMidpoint / 100.0, 0.0, 0.85);
+    float vt = clamp((r2 - mp) / max(1e-4, 1.0 - mp), 0.0, 1.0);
+    float vs = vt * vt * (3.0 - 2.0 * vt);
+    float vigGain = pow(2.0, clamp(uVignette / 100.0, -1.25, 1.25) * vs);
+
+    // 4. 3-band shadows/midtones/highlights grain
+    float bandW = (y < 0.5)
+        ? mix(uShadows, uMidtones, y * 2.0)
+        : mix(uMidtones, uHighlights, y * 2.0 - 1.0);
+    float gAmp = clamp(uGrain, 0.0, 100.0) / 100.0 * max(0.0, bandW) / 100.0 * 0.06;
+    float cv = clamp(uColorVariation / 100.0, 0.0, 1.0);
+
+    float baseN = tone_noise(fullGid, uSeed, uGrainSize, uRoughness) * gAmp;
+    vec3 colN = vec3(
+        tone_noise(fullGid, uSeed + 1u, uGrainSize, uRoughness),
+        tone_noise(fullGid, uSeed + 2u, uGrainSize, uRoughness),
+        tone_noise(fullGid, uSeed + 3u, uGrainSize, uRoughness)
+    ) * (gAmp * cv);
+
+    vec3 toned = clamp((c + vec3(clrDelta)) * vigGain + vec3(baseN) + colN, vec3(0.0), vec3(1.0));
+    vec3 outRgb = mix(orig, toned, clamp(uUserStrength, 0.0, 1.0));
+    imageStore(uOut, gid, vec4(outRgb, px.a));
+}

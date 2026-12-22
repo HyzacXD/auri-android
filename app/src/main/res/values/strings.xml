@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Auri</string>
+    <string name="shortcut_xpan">XPan</string>
+    <string name="shortcut_xpan_long">XPan panorama</string>
+    <string name="shortcut_hq">HQ</string>
+    <string name="shortcut_hq_long">HQ photo</string>
+    <string name="shortcut_night">Night</string>
+    <string name="shortcut_night_long">Night photo</string>
+    <string name="shortcut_long">Long exposure</string>
+    <string name="shortcut_long_long">Long exposure</string>
+</resources>

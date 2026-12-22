@@ -1,0 +1,64 @@
+#version 310 es
+// RGB to Y, Co, Cg; corrects the colour cast of dark corners; alpha marks stars to protect.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uFullSize;  // size of the whole photo
+uniform int uY0;          // photo row of the first row held here
+uniform float uBiasCg;
+uniform float uBiasCo;
+uniform float uGreenDamp;
+uniform int uStars;
+uniform float uShadowCeiling;
+
+float cornerMask(ivec2 gid) {
+    vec2 d = ((vec2(gid + ivec2(0, uY0)) + 0.5) / vec2(uFullSize) - 0.5) * 2.0;
+    return smoothstep(0.20, 0.92, clamp(dot(d, d) * 0.5, 0.0, 1.0));
+}
+
+vec4 at(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0);
+}
+
+vec3 split(vec3 c) {
+    float co = 0.5 * (c.r - c.b);
+    float t = c.b + co;
+    float cg = 0.5 * (c.g - t);
+    return vec3(t + cg, co, cg);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec3 c = split(at(gid).rgb);
+    float corner = cornerMask(gid);
+    float shadow = 1.0 - smoothstep(0.02, uShadowCeiling, c.x);
+    // Saturated subjects are real colours, not a cast
+    float pale = 1.0 - smoothstep(0.09, 0.22, length(c.yz));
+    float tint = corner * shadow * pale;
+    c.z -= uBiasCg * tint;
+    c.y -= uBiasCo * tint;
+    if (c.z > 0.0) {
+        float deep = 1.0 - smoothstep(0.01, uShadowCeiling * 0.72, c.x);
+        c.z *= 1.0 - 0.85 * clamp(corner * deep * uGreenDamp * pale, 0.0, 1.0);
+    }
+    float protect = 0.0;
+    if (uStars != 0 && c.x > 0.10) {
+        float ring = 0.25 * (split(at(gid + ivec2(-2, 0)).rgb).x + split(at(gid + ivec2(2, 0)).rgb).x
+            + split(at(gid + ivec2(0, -2)).rgb).x + split(at(gid + ivec2(0, 2)).rgb).x);
+        if (ring < 0.22) {
+            protect = smoothstep(0.08, 0.20, c.x - ring);
+        }
+    }
+    imageStore(uOut, gid, vec4(c, protect));
+}

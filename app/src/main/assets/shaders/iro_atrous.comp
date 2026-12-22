@@ -1,0 +1,82 @@
+#version 310 es
+// One a-trous scale: BayesShrink on luma, joint bilateral smoothing on chroma that stops at luma edges.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uFullSize;  // size of the whole photo
+uniform int uY0;          // photo row of the first row held here
+uniform int uStep;
+uniform float uLumaSigma;
+uniform float uChromaSigma;
+uniform float uGuideSigma;
+uniform float uGreenCorner;
+
+float cornerMask(ivec2 gid) {
+    vec2 d = ((vec2(gid + ivec2(0, uY0)) + 0.5) / vec2(uFullSize) - 0.5) * 2.0;
+    return smoothstep(0.20, 0.92, clamp(dot(d, d) * 0.5, 0.0, 1.0));
+}
+
+vec4 at(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    const float kernel[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
+    vec4 c = at(gid);
+    float corner = cornerMask(gid);
+    float shadow = 1.0 - smoothstep(0.02, 0.35, c.x);
+    float sigY = uLumaSigma * (1.0 + 1.45 * 0.75 * corner) * (1.0 + 1.25 * 0.65 * shadow);
+    float sigG = uGuideSigma * (1.0 + 0.65 * corner) * (1.0 + 0.50 * shadow);
+    float sigC = uChromaSigma * (1.0 + 1.45 * corner) * (1.0 + 1.25 * shadow);
+    float kY = 1.0 / max(2.0 * (sigY * 2.2) * (sigY * 2.2), 1e-6);
+    float kG = 1.0 / max(2.0 * sigG * sigG, 1e-6);
+    float kC = 1.0 / max(2.0 * sigC * sigC, 1e-6);
+
+    // Luma relative to the centre keeps the variance precise in bright areas
+    float sum = 0.0;
+    float sum2 = 0.0;
+    float ws = 0.0;
+    vec2 chroma = vec2(0.0);
+    float wc = 0.0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            float w = kernel[y + 2] * kernel[x + 2];
+            vec3 n = at(gid + ivec2(x, y) * uStep).xyz;
+            float d = n.x - c.x;
+            float wl = w * exp(-d * d * kY);
+            sum += d * wl;
+            sum2 += d * d * wl;
+            ws += wl;
+            vec2 dc = n.yz - c.yz;
+            float wn = w * exp(-d * d * kG - dot(dc, dc) * kC);
+            chroma += n.yz * wn;
+            wc += wn;
+        }
+    }
+    float mean = sum / max(ws, 1e-5);
+    float variance = max(0.0, sum2 / max(ws, 1e-5) - mean * mean);
+    float noise = sigY * sigY;
+    float threshold = min(sigY * 2.4, noise / max(sqrt(max(0.0, variance - noise)), 1e-4));
+    float detail = -mean;
+    float shrunk = sign(detail) * max(0.0, abs(detail) - threshold);
+    float y = mix(c.x + mean + shrunk, c.x, c.w);
+    chroma /= max(wc, 1e-5);
+
+    if (uGreenCorner > 0.01 && chroma.y > 0.0) {
+        float deep = 1.0 - smoothstep(0.01, 0.18, y);
+        chroma.y *= 1.0 - clamp(corner * deep * uGreenCorner, 0.0, 0.70);
+    }
+    imageStore(uOut, gid, vec4(clamp(y, 0.0, 1.0), chroma, c.w));
+}

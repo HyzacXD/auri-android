@@ -1,0 +1,32 @@
+#version 310 es
+// Bilinear enlargement of the block_reduce.comp result back to full resolution, for a whole image or the rows of one strip.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSmall;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uStripY;
+uniform int uFactor;
+uniform int uPad;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec2 pos = (vec2(gid.x, gid.y + uStripY) + 0.5) / float(uFactor) - 0.5 + float(uPad);
+    vec2 base = floor(pos);
+    vec2 f = pos - base;
+    ivec2 maxC = textureSize(uSmall, 0) - ivec2(1);
+    ivec2 a = clamp(ivec2(base), ivec2(0), maxC);
+    ivec2 b = clamp(ivec2(base) + ivec2(1), ivec2(0), maxC);
+    vec4 top = mix(texelFetch(uSmall, a, 0), texelFetch(uSmall, ivec2(b.x, a.y), 0), f.x);
+    vec4 bot = mix(texelFetch(uSmall, ivec2(a.x, b.y), 0), texelFetch(uSmall, b, 0), f.x);
+    imageStore(uOut, gid, mix(top, bot, f.y));
+}

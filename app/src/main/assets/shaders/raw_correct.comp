@@ -1,0 +1,146 @@
+#version 310 es
+// Stage 1 Bayer correction:
+// - Hot/dead pixel removal (same-color 8-neighbor outlier detection + optional explicit bad mask)
+// - 4-channel bilinear Lens Shading Map in Camera2 (R, G_even, G_odd, B) order using full-image coords
+// - White Balance gains in (R, G_even, G_odd, B) order
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uBayerIn;
+layout(binding = 1) uniform highp sampler2D uLscMap; // RGBA16F: (R, G_even, G_odd, B)
+layout(binding = 2) uniform highp sampler2D uBadMask; // R32F: > 0.5 marks explicit bad pixel (or dummy)
+layout(r32f, binding = 0) writeonly uniform highp image2D uBayerOut;
+
+uniform ivec2 uSize;        // Strip size
+uniform ivec2 uFullSize;    // Full active image size (for strip-invariant LSC coords)
+uniform int uStripYOffset;  // Full-image Y of row 0 of this strip (always even)
+uniform int uCfa;           // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+uniform int uHasLsc;
+uniform ivec2 uLscSize;
+uniform vec2 uLscOrigin;
+uniform vec2 uLscSpacing;
+uniform vec4 uWbGains;      // (R, G_even, G_odd, B)
+uniform vec4 uNoiseS;       // Shot noise in CFA order
+uniform vec4 uNoiseO;       // Read noise in CFA order
+uniform float uInvSqrtN;    // 1.0 / sqrt(mergedFrames)
+uniform float uDespeckle;   // Extra impulse suppression strength [0, 1]
+uniform int uHasBadMask;
+uniform int uEnableHotPixel;
+
+// Maps CFA 2x2 position (y&1)*2 + (x&1) -> Camera2 (0=R, 1=G_even, 2=G_odd, 3=B)
+int rggbChannel(int cfa, int pos) {
+    if (cfa == 0) { // RGGB
+        return pos;
+    } else if (cfa == 1) { // GRBG
+        if (pos == 0) return 1;
+        if (pos == 1) return 0;
+        if (pos == 2) return 3;
+        return 2;
+    } else if (cfa == 2) { // GBRG
+        if (pos == 0) return 1;
+        if (pos == 1) return 3;
+        if (pos == 2) return 0;
+        return 2;
+    } else { // BGGR
+        if (pos == 0) return 3;
+        if (pos == 1) return 1;
+        if (pos == 2) return 2;
+        return 0;
+    }
+}
+
+float fetchClamped(int x, int y) {
+    return texelFetch(uBayerIn, clamp(ivec2(x, y), ivec2(0), uSize - 1), 0).r;
+}
+
+// Insertion sort for 8 floats to obtain exact min, max, and median
+void sort8(inout float v[8]) {
+    for (int i = 1; i < 8; i++) {
+        float key = v[i];
+        int j = i - 1;
+        while (j >= 0 && v[j] > key) {
+            v[j + 1] = v[j];
+            j--;
+        }
+        v[j + 1] = key;
+    }
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    int fullX = gid.x;
+    int fullY = gid.y + uStripYOffset;
+    int pos = ((fullY & 1) << 1) | (fullX & 1);
+    int ch = rggbChannel(uCfa, pos);
+    bool isGreen = (ch == 1 || ch == 2);
+
+    float c = fetchClamped(gid.x, gid.y);
+
+    if (uEnableHotPixel != 0 || uHasBadMask != 0) {
+        float nb[8];
+        if (isGreen) {
+            // 4 nearest diagonal greens + 4 axial greens
+            nb[0] = fetchClamped(gid.x - 1, gid.y - 1);
+            nb[1] = fetchClamped(gid.x + 1, gid.y - 1);
+            nb[2] = fetchClamped(gid.x - 1, gid.y + 1);
+            nb[3] = fetchClamped(gid.x + 1, gid.y + 1);
+            nb[4] = fetchClamped(gid.x - 2, gid.y);
+            nb[5] = fetchClamped(gid.x + 2, gid.y);
+            nb[6] = fetchClamped(gid.x,     gid.y - 2);
+            nb[7] = fetchClamped(gid.x,     gid.y + 2);
+        } else {
+            // 8 nearest same-color R or B neighbors
+            nb[0] = fetchClamped(gid.x - 2, gid.y - 2);
+            nb[1] = fetchClamped(gid.x,     gid.y - 2);
+            nb[2] = fetchClamped(gid.x + 2, gid.y - 2);
+            nb[3] = fetchClamped(gid.x - 2, gid.y);
+            nb[4] = fetchClamped(gid.x + 2, gid.y);
+            nb[5] = fetchClamped(gid.x - 2, gid.y + 2);
+            nb[6] = fetchClamped(gid.x,     gid.y + 2);
+            nb[7] = fetchClamped(gid.x + 2, gid.y + 2);
+        }
+        sort8(nb);
+        float mn = nb[0];
+        float mx = nb[7];
+        float med = 0.5 * (nb[3] + nb[4]);
+
+        bool explicitBad = (uHasBadMask != 0 && texelFetch(uBadMask, gid, 0).r > 0.5);
+        float sCoef = (pos == 0) ? uNoiseS.x : (pos == 1) ? uNoiseS.y : (pos == 2) ? uNoiseS.z : uNoiseS.w;
+        float oCoef = (pos == 0) ? uNoiseO.x : (pos == 1) ? uNoiseO.y : (pos == 2) ? uNoiseO.z : uNoiseO.w;
+        float sig = sqrt(max(sCoef * max(med, 0.0) + oCoef, 1.0e-8)) * uInvSqrtN;
+        float scale = mix(1.0, 0.5, clamp(uDespeckle, 0.0, 1.0));
+        float thresh = max(0.06, max(0.30 * max(mx, 0.0), 6.5 * sig)) * scale;
+
+        bool isHot = (c > mx + thresh);
+        bool isDead = (mn > 0.08 && c < mn - thresh);
+        if (explicitBad || (uEnableHotPixel != 0 && (isHot || isDead))) {
+            c = med;
+        }
+    }
+
+    // Keep signed linear values through correction/demosaic/color/chroma-NR so nightRaw shadows
+    // remain zero-bias when averaged across frames (encoded styles clamp at tone/OETF stage).
+
+    // 4-channel Lens Shading Map in (R, G_even, G_odd, B) order using full-image coordinates
+    float gain = (ch == 0) ? uWbGains.x : (ch == 1) ? uWbGains.y : (ch == 2) ? uWbGains.z : uWbGains.w;
+    if (uHasLsc != 0) {
+        vec2 uvFull = (vec2(float(fullX), float(fullY)) + 0.5) / vec2(uFullSize);
+        vec2 gridPos = (uvFull - uLscOrigin) / max(uLscSpacing, vec2(1.0e-6));
+        vec2 maxGrid = vec2(uLscSize - 1);
+        vec2 clamped = clamp(gridPos, vec2(0.0), maxGrid);
+        vec2 texUv = (clamped + 0.5) / vec2(uLscSize);
+        vec4 lsc = texture(uLscMap, texUv);
+        float lscGain = (ch == 0) ? lsc.r : (ch == 1) ? lsc.g : (ch == 2) ? lsc.b : lsc.a;
+        gain *= lscGain;
+    }
+
+    imageStore(uBayerOut, gid, vec4(c * gain, 0.0, 0.0, 0.0));
+}

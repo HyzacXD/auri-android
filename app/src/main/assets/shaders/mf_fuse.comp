@@ -1,0 +1,99 @@
+#version 310 es
+// Adds one aligned frame to a strip: 3x3 patch and highlight difference against the anchor, tightened at edges,
+// Tukey biweight with a hard cut (ImagePipeline.mergeMultiFrameCI). uAnchorPass starts the sums with the anchor.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uBase;
+layout(binding = 1) uniform highp sampler2D uMov;
+layout(std430, binding = 0) buffer Acc { vec4 acc[]; };
+
+uniform ivec2 uSize;       // strip without padding
+uniform int uPadTop;       // rows above the strip held by the textures
+uniform int uAnchorPass;
+uniform int uLinear;       // 1 = linear light beyond 1.0, 0 = 8-bit sRGB
+uniform float uGain;
+uniform float uSharp;
+uniform float uPatchThr;
+
+float dec(float v) {
+    return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
+}
+
+// Brightness as sRGB code value; keeps growing past white so moving highlights still differ
+float perceptual(float v) {
+    if (v <= 0.0031308) {
+        return 12.92 * v * 255.0;
+    }
+    return v <= 1.0 ? (1.055 * pow(v, 1.0 / 2.4) - 0.055) * 255.0 : 255.0 + (v - 1.0) * 180.0;
+}
+
+vec3 light(vec3 c) {
+    return uLinear != 0 ? max(c, vec3(0.0)) : vec3(dec(c.r), dec(c.g), dec(c.b));
+}
+
+vec3 code(vec3 c, float gain) {
+    if (uLinear == 0 && gain == 1.0) {
+        return c * 255.0;
+    }
+    vec3 l = light(c) * gain;
+    return vec3(perceptual(l.r), perceptual(l.g), perceptual(l.b));
+}
+
+float max3(vec3 c) {
+    return max(c.r, max(c.g, c.b));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+    int idx = gid.y * uSize.x + gid.x;
+    ivec2 c = gid + ivec2(0, uPadTop);
+    vec3 base = texelFetch(uBase, c, 0).rgb;
+    if (uAnchorPass != 0) {
+        acc[idx] = vec4(light(base), 1.0);
+        return;
+    }
+    vec4 mov = texelFetch(uMov, c, 0);
+    if (mov.a < (uLinear != 0 ? 0.96 : 250.0 / 255.0)) {
+        return;
+    }
+    ivec2 last = textureSize(uBase, 0) - ivec2(1);
+    vec3 n[9];
+    float patchSum = 0.0;
+    vec3 centre = vec3(0.0);
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            ivec2 p = clamp(c + ivec2(i - 1, j - 1), ivec2(0), last);
+            n[j * 3 + i] = code(texelFetch(uBase, p, 0).rgb, 1.0);
+            vec3 d = abs(code(texelFetch(uMov, p, 0).rgb, uGain) - n[j * 3 + i]);
+            patchSum += d.r + d.g + d.b;
+            if (i == 1 && j == 1) {
+                centre = d;
+            }
+        }
+    }
+    float cDiff = max3(centre);
+    vec3 lb = light(base);
+    vec3 lm = light(mov.rgb) * uGain;
+    bool bright = uLinear != 0 ? max(max3(lb), max3(lm)) >= 0.75 : max(max3(base), max3(mov.rgb)) >= 224.5 / 255.0;
+    if (bright) {
+        cDiff = max(cDiff, max3(abs(lm - lb)) * 255.0);
+    }
+    float grad = min(510.0, max3(abs(n[5] - n[3]) + abs(n[7] - n[1])));
+    float tighten = 1.0 / (1.0 + grad / 36.0);
+    float luma = min(255.0, dot(n[4], vec3(0.299, 0.587, 0.114)));
+    float thr = max(5.0, uPatchThr * sqrt(1.0 + luma / 255.0) * (0.45 + 0.55 * tighten));
+    float u = max(patchSum / 27.0, cDiff * 0.78) / (thr * 1.30);
+    if (u < 1.0) {
+        float t = 1.0 - u * u;
+        float w = t * t * uSharp;
+        acc[idx] += vec4(lm * w, w);
+    }
+}

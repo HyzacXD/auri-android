@@ -1,0 +1,55 @@
+#version 310 es
+// Core Image CISoftLightBlendMode (documented W3C / ISO 32000-1 Soft Light formula):
+// Straight-alpha Porter-Duff compositing of foreground over background.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uFg;
+layout(binding = 1) uniform highp sampler2D uBg;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+float softLightChannel(float cb, float cs) {
+    float b = clamp(cb, 0.0, 1.0);
+    float s = clamp(cs, 0.0, 1.0);
+    if (s <= 0.5) {
+        return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    } else {
+        float d = (b <= 0.25)
+            ? (((16.0 * b - 12.0) * b + 4.0) * b)
+            : sqrt(b);
+        return b + (2.0 * s - 1.0) * (d - b);
+    }
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    ivec2 fgSize = textureSize(uFg, 0);
+    vec4 fg = (gid.x < fgSize.x && gid.y < fgSize.y) ? texelFetch(uFg, gid, 0) : vec4(0.0);
+    vec4 bg = texelFetch(uBg, gid, 0);
+
+    float sa = clamp(fg.a, 0.0, 1.0);
+    float ba = clamp(bg.a, 0.0, 1.0);
+    float outA = sa + ba * (1.0 - sa);
+
+    vec3 blended = vec3(
+        softLightChannel(bg.r, fg.r),
+        softLightChannel(bg.g, fg.g),
+        softLightChannel(bg.b, fg.b)
+    );
+    // Preserve extended-range channels > 1.0 smoothly without clipping them to 1.0
+    vec3 excess = max(bg.rgb - vec3(1.0), vec3(0.0));
+    blended += excess;
+
+    vec3 outRgb = (outA > 1.0e-6)
+        ? ((1.0 - ba) * sa * fg.rgb + (1.0 - sa) * ba * bg.rgb + sa * ba * blended) / outA
+        : vec3(0.0);
+    imageStore(uOut, gid, vec4(outRgb, outA));
+}

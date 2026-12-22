@@ -1,0 +1,44 @@
+#version 310 es
+// Core Image CITemperatureAndTint (approximation, not verified against Core Image):
+// Kang (2002) Planckian locus + CIE 1960 UCS Duv tint + ICC Bradford LMS adaptation in linear sRGB.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uAdaptMat;
+uniform int uInputLinear;
+
+float toLinear(float v) {
+    float a = abs(v);
+    float m = (a <= 0.04045) ? (a / 12.92) : pow((a + 0.055) / 1.055, 2.4);
+    return v < 0.0 ? -m : m;
+}
+
+float toSrgb(float v) {
+    float a = abs(v);
+    float m = (a <= 0.0031308) ? (a * 12.92) : (1.055 * pow(a, 1.0 / 2.4) - 0.055);
+    return v < 0.0 ? -m : m;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    vec3 lin = (uInputLinear != 0)
+        ? c.rgb
+        : vec3(toLinear(c.r), toLinear(c.g), toLinear(c.b));
+    vec3 adapted = uAdaptMat * lin;
+    vec3 outRgb = (uInputLinear != 0)
+        ? adapted
+        : vec3(toSrgb(adapted.r), toSrgb(adapted.g), toSrgb(adapted.b));
+    imageStore(uOut, gid, vec4(outRgb, c.a));
+}

@@ -1,0 +1,70 @@
+#version 310 es
+// Core Image CILanczosScaleTransform (documented Lanczos-3 separable resampling):
+// L(x) = sinc(x) * sinc(x / 3), anti-aliased support widening when downscaling, normalized weights.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uAxis; // 0 = horizontal, 1 = vertical
+uniform ivec2 uSrcSize;
+uniform ivec2 uDstSize;
+
+const float PI = 3.14159265358979323846;
+const float LANCZOS_A = 3.0;
+
+float sinc(float x) {
+    float ax = abs(x);
+    if (ax < 1.0e-5) {
+        return 1.0;
+    }
+    float px = PI * x;
+    return sin(px) / px;
+}
+
+float lanczos3(float x) {
+    float ax = abs(x);
+    if (ax >= LANCZOS_A) {
+        return 0.0;
+    }
+    return sinc(x) * sinc(x / LANCZOS_A);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uDstSize.x || gid.y >= uDstSize.y) {
+        return;
+    }
+
+    int srcLen = (uAxis == 0) ? uSrcSize.x : uSrcSize.y;
+    int dstLen = (uAxis == 0) ? uDstSize.x : uDstSize.y;
+    int dstCoord = (uAxis == 0) ? gid.x : gid.y;
+
+    float scale = float(dstLen) / float(srcLen);
+    float filterScale = min(scale, 1.0); // widen kernel for anti-aliased downscaling
+    float support = LANCZOS_A / filterScale;
+    float center = (float(dstCoord) + 0.5) / scale - 0.5;
+
+    int iStart = int(floor(center - support)) - 1;
+    int iEnd = int(ceil(center + support)) + 1;
+
+    vec4 accum = vec4(0.0);
+    float weightSum = 0.0;
+    for (int i = iStart; i <= iEnd; i++) {
+        float w = lanczos3((float(i) - center) * filterScale);
+        if (abs(w) > 1.0e-7) {
+            int clamped = clamp(i, 0, srcLen - 1);
+            ivec2 p = (uAxis == 0) ? ivec2(clamped, gid.y) : ivec2(gid.x, clamped);
+            accum += texelFetch(uSrc, p, 0) * w;
+            weightSum += w;
+        }
+    }
+
+    vec4 res = (abs(weightSum) > 1.0e-6) ? (accum / weightSum) : vec4(0.0);
+    imageStore(uOut, gid, res);
+}

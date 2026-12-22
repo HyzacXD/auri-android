@@ -1,0 +1,71 @@
+#version 310 es
+// Stage 5d helper: 2-pass separable 1D Gaussian blur computing ALL THREE luminance frequency bands
+// (sigmaFine=0.75, sigmaMed=1.2, sigmaWide=3.2) simultaneously into ONE RGBA16F texture (yF, yM, yW, ySrc).
+// Cuts Detail+Sharpen peak GPU memory from 48 B/px to 24 B/px and runs 3x fewer passes.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform ivec2 uSize;
+uniform int uAxis; // 0 = horizontal from RGB, 1 = vertical from packed (yF, yM, yW, ySrc)
+
+float lumaOf(vec3 rgb) {
+    return dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+
+    // Exact normalized discrete Gaussian half-weights for sigma = 0.75 (r<=3), 1.2 (r<=4), 3.2 (r<=10)
+    float wF[4];
+    wF[0] = 0.531923; wF[1] = 0.218680; wF[2] = 0.015181; wF[3] = 0.000178;
+
+    float wM[5];
+    wM[0] = 0.332452; wM[1] = 0.235147; wM[2] = 0.083123; wM[3] = 0.014691; wM[4] = 0.001298;
+
+    float wW[11];
+    wW[0] = 0.124676; wW[1] = 0.118744; wW[2] = 0.102561; wW[3] = 0.080366; wW[4] = 0.057128;
+    wW[5] = 0.036835; wW[6] = 0.021545; wW[7] = 0.011432; wW[8] = 0.005501; wW[9] = 0.002401;
+    wW[10] = 0.000951;
+
+    if (uAxis == 0) {
+        float yC = lumaOf(texelFetch(uSrc, gid, 0).rgb);
+        float sF = yC * wF[0];
+        float sM = yC * wM[0];
+        float sW = yC * wW[0];
+        for (int d = 1; d <= 10; d++) {
+            int xm = max(gid.x - d, 0);
+            int xp = min(gid.x + d, uSize.x - 1);
+            float pairSum = lumaOf(texelFetch(uSrc, ivec2(xm, gid.y), 0).rgb) +
+                            lumaOf(texelFetch(uSrc, ivec2(xp, gid.y), 0).rgb);
+            if (d <= 3) sF += pairSum * wF[d];
+            if (d <= 4) sM += pairSum * wM[d];
+            sW += pairSum * wW[d];
+        }
+        imageStore(uOut, gid, vec4(sF, sM, sW, yC));
+    } else {
+        vec4 c = texelFetch(uSrc, gid, 0);
+        float sF = c.x * wF[0];
+        float sM = c.y * wM[0];
+        float sW = c.z * wW[0];
+        for (int d = 1; d <= 10; d++) {
+            int ym = max(gid.y - d, 0);
+            int yp = min(gid.y + d, uSize.y - 1);
+            vec4 vm = texelFetch(uSrc, ivec2(gid.x, ym), 0);
+            vec4 vp = texelFetch(uSrc, ivec2(gid.x, yp), 0);
+            if (d <= 3) sF += (vm.x + vp.x) * wF[d];
+            if (d <= 4) sM += (vm.y + vp.y) * wM[d];
+            sW += (vm.z + vp.z) * wW[d];
+        }
+        imageStore(uOut, gid, vec4(sF, sM, sW, c.w));
+    }
+}

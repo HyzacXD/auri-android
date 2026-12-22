@@ -1,0 +1,96 @@
+#version 310 es
+// Verbatim port of quality80_chroma_lowlight (LeicaReferenceAndTone.swift / classes32.dex):
+// ChromaPass (Co/Cg) + Y-gated LowLightPass edge-preserving 5x5 bilateral denoise.
+// Halo: 2 rows for strip processing.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uChromaSigma;
+uniform float uLumaSigma;
+uniform float uChromaMix;
+uniform float uLumaMix;
+
+// LowLightPass.Stats.sigma(y) piecewise falloff: highlights >= 176 are never blurred.
+float lowlight_y_gate(float y255) {
+    if (y255 <= 56.0) return 1.0;
+    if (y255 < 104.0) return mix(1.0, 0.72, (y255 - 56.0) / 48.0);
+    if (y255 < 144.0) return 0.72;
+    if (y255 < 176.0) return 0.72 * (176.0 - y255) / 32.0;
+    return 0.0;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+
+    ivec2 maxCoord = outSize - ivec2(1);
+    vec4 centerPx = texelFetch(uSrc, gid, 0);
+    vec3 c = centerPx.rgb;
+    float cy = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    float cCo = c.r - c.b;
+    float cCg = c.g - 0.5 * (c.r + c.b);
+
+    float yGate = lowlight_y_gate(cy * 255.0);
+    if (yGate <= 0.001) {
+        imageStore(uOut, gid, centerPx);
+        return;
+    }
+
+    float effLumaSigma = max(0.004, uLumaSigma * yGate);
+    float effChromaSigma = max(0.004, uChromaSigma * yGate);
+
+    float sumY = 0.0;
+    float wY = 0.0;
+    float sumCo = 0.0;
+    float sumCg = 0.0;
+    float wC = 0.0;
+    float invLS2 = 1.0 / max(1e-5, 2.0 * effLumaSigma * effLumaSigma);
+    float invCS2 = 1.0 / max(1e-5, 2.0 * effChromaSigma * effChromaSigma);
+
+    for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+            ivec2 coord = clamp(gid + ivec2(dx, dy), ivec2(0), maxCoord);
+            vec3 n = texelFetch(uSrc, coord, 0).rgb;
+            float ny = 0.299 * n.r + 0.587 * n.g + 0.114 * n.b;
+            float nCo = n.r - n.b;
+            float nCg = n.g - 0.5 * (n.r + n.b);
+
+            float dist2 = float(dx * dx + dy * dy);
+            float sp = exp(-dist2 / 4.5);
+            float dY = ny - cy;
+            float wy = sp * exp(-(dY * dY) * invLS2);
+            sumY += ny * wy;
+            wY += wy;
+
+            float dCo = nCo - cCo;
+            float dCg = nCg - cCg;
+            float dC2 = dCo * dCo + dCg * dCg;
+            float wc = sp * exp(-(dY * dY) * invLS2 * 0.5 - dC2 * invCS2);
+            sumCo += nCo * wc;
+            sumCg += nCg * wc;
+            wC += wc;
+        }
+    }
+
+    float fY = mix(cy, sumY / max(wY, 1e-6), uLumaMix * yGate);
+    float fCo = mix(cCo, sumCo / max(wC, 1e-6), uChromaMix * yGate);
+    float fCg = mix(cCg, sumCg / max(wC, 1e-6), uChromaMix * yGate);
+
+    // Exact inverse YCoCg reconstruction
+    float t = fY - 0.5 * fCg;
+    float outG = fY + 0.5 * fCg;
+    float outR = t + 0.5 * fCo;
+    float outB = t - 0.5 * fCo;
+
+    imageStore(uOut, gid, vec4(clamp(vec3(outR, outG, outB), vec3(0.0), vec3(1.0)), centerPx.a));
+}

@@ -1,0 +1,54 @@
+#version 310 es
+// Applies EXIF orientation (1..8) to a developed DNG GpuImage.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uDst;
+
+uniform ivec2 uSrcSize;
+uniform ivec2 uDstSize;
+uniform int uOrientation; // EXIF 1..8
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uDstSize.x || gid.y >= uDstSize.y) {
+        return;
+    }
+    int sx = gid.x;
+    int sy = gid.y;
+    int sw = uSrcSize.x;
+    int sh = uSrcSize.y;
+
+    if (uOrientation == 2) {
+        sx = sw - 1 - gid.x;
+        sy = gid.y;
+    } else if (uOrientation == 3) {
+        sx = sw - 1 - gid.x;
+        sy = sh - 1 - gid.y;
+    } else if (uOrientation == 4) {
+        sx = gid.x;
+        sy = sh - 1 - gid.y;
+    } else if (uOrientation == 5) {
+        sx = gid.y;
+        sy = gid.x;
+    } else if (uOrientation == 6) {
+        // Rotate 90 CW: dst(x, y) comes from src(y, sh - 1 - x)
+        sx = gid.y;
+        sy = sh - 1 - gid.x;
+    } else if (uOrientation == 7) {
+        sx = sw - 1 - gid.y;
+        sy = sh - 1 - gid.x;
+    } else if (uOrientation == 8) {
+        // Rotate 270 CW (90 CCW): dst(x, y) comes from src(sw - 1 - y, x)
+        sx = sw - 1 - gid.y;
+        sy = gid.x;
+    }
+
+    vec4 c = texelFetch(uSrc, clamp(ivec2(sx, sy), ivec2(0), uSrcSize - 1), 0);
+    imageStore(uDst, gid, c);
+}

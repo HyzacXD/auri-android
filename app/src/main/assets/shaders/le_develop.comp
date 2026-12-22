@@ -1,0 +1,84 @@
+#version 310 es
+// Long exposure so far as sRGB: mean of all frames, mixed per mode with the brightest instants or the still background.
+precision highp float;
+precision highp int;
+precision highp image2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+struct Block {
+    float mean;    // running mean and squared deviation of the still pixels
+    float m2;
+    uint frames;
+    uint moving;   // moving pixels so far
+    uint sum;      // this frame: brightness * 256 and number of still pixels
+    uint still;
+};
+layout(std430, binding = 0) readonly buffer Sums { float sums[]; };
+layout(std430, binding = 1) readonly buffer Extra { uvec2 extra[]; };  // peaks, or still sums and weight
+layout(std430, binding = 2) readonly buffer Blocks { Block blocks[]; };
+
+uniform ivec2 uSize;       // size of this strip
+uniform int uY0;           // photo row of its first row
+uniform int uFullHeight;
+uniform int uTop;          // photo row of the first output row
+uniform int uStride;
+uniform int uMode;
+uniform float uFrames;
+uniform int uBlock;
+uniform int uColumns;
+uniform float uGainR;
+uniform float uGainB;
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, 12.92 * c, lessThanEqual(c, vec3(0.0031308)));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    ivec2 p = ivec2(min(uSize.x - 1, gid.x * uStride), min(uFullHeight - 1, uTop + gid.y * uStride) - uY0);
+    if (p.y < 0 || p.y >= uSize.y) {
+        return;
+    }
+    int i = p.y * uSize.x + p.x;
+    vec3 c = vec3(sums[i * 3], sums[i * 3 + 1], sums[i * 3 + 2]) / uFrames;
+    if (uMode == 4) {
+        if (uFrames > 1.0) {
+            Block b = blocks[p.y / uBlock * uColumns + p.x / uBlock];
+            float moving = float(b.moving) / (float(uBlock * uBlock) * (uFrames - 1.0));
+            vec4 still = vec4(unpackHalf2x16(extra[i].x), unpackHalf2x16(extra[i].y));
+            c = mix(still.rgb / max(still.a, 1e-4), c, smoothstep(0.04, 0.22, moving));
+        }
+    } else if (uMode != 1) {
+        vec3 peak = vec3(unpackHalf2x16(extra[i].x), unpackHalf2x16(extra[i].y).x);
+        float peakL = dot(peak, LUMA);
+        float over = peakL - dot(c, LUMA);
+        float w;
+        if (uMode == 0) {
+            w = smoothstep(0.05, 0.22, over);
+        } else if (uMode == 2) {
+            w = smoothstep(0.03, 0.08, over);
+        } else if (uMode == 3) {
+            w = max(smoothstep(0.015, 0.09, over), smoothstep(0.04, 0.28, peakL) * smoothstep(0.01, 0.05, over));
+        } else {
+            w = smoothstep(0.06, 0.22, over) * 0.45;
+        }
+        c = mix(c, peak, w);
+    }
+    c *= vec3(uGainR, 1.0, uGainB);
+    // Overlapping trails roll off instead of clipping
+    float y = dot(c, LUMA);
+    if (y > 0.86) {
+        c *= (0.86 + 0.14 * tanh((y - 0.86) / 0.14)) / y;
+    }
+    imageStore(uOut, gid, vec4(encode(c), 1.0));
+}

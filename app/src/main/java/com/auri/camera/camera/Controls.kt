@@ -1,0 +1,181 @@
+package com.auri.camera.camera
+
+import android.graphics.Rect
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.TonemapCurve
+import android.os.Build
+import com.auri.camera.raw.RawColorScience
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+sealed interface Focus {
+    data object Continuous : Focus
+    /** Focused once by a trigger, then held. */
+    data object Single : Focus
+    /** Lens position in dioptres; 0 = infinity. */
+    data class Fixed(val dioptres: Float) : Focus
+}
+
+/**
+ * Everything the viewfinder and the photos of one moment have in common. Special captures derive their own copy, so
+ * dropping that copy always restores the previous state.
+ */
+data class Controls(
+    /** Relative to the lens's own angle of view. */
+    val zoom: Double = 1.0,
+    val ev: Float = 0f,
+    val exposure: Exposure? = null,
+    /** Index into `ManualCamParams.wbPresets`. */
+    val wbPreset: Int = 0,
+    val focus: Focus = Focus.Continuous,
+    /** Metering point on the sensor, 0..1; `null` = the whole picture. */
+    val point: Pair<Float, Float>? = null,
+    val aeLock: Boolean = false,
+    val awbLock: Boolean = false,
+    val torch: Boolean = false,
+    /** Fires the flash; the viewfinder with this setting meters for it. */
+    val flash: Boolean = false,
+    /** One tone curve for the whole picture instead of the vendor's local HDR (Authentic Lighting). */
+    val globalTone: Boolean = false
+) {
+    fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
+        b[CaptureRequest.CONTROL_MODE] = CameraMetadata.CONTROL_MODE_AUTO
+        applyZoom(b, t)
+        applyExposure(b, t)
+        applyFocus(b, t)
+        val awb = AWB.getOrNull(wbPreset)?.takeIf { it in t.awbModes } ?: CameraMetadata.CONTROL_AWB_MODE_AUTO
+        b[CaptureRequest.CONTROL_AWB_MODE] = awb
+        b[CaptureRequest.CONTROL_AWB_LOCK] = awbLock
+        if (CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in t.oisModes) {
+            b[CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE] = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+        }
+        if (globalTone) applyGlobalTone(b, t)
+    }
+
+    private fun applyZoom(b: CaptureRequest.Builder, t: CameraTraits) {
+        val z = zoom.toFloat().coerceIn(t.info.zoom.start, max(t.info.zoom.start, t.info.zoom.endInclusive))
+        if (Build.VERSION.SDK_INT >= 30 && t.supports(CaptureRequest.CONTROL_ZOOM_RATIO)) {
+            b[CaptureRequest.CONTROL_ZOOM_RATIO] = z
+        } else {
+            b[CaptureRequest.SCALER_CROP_REGION] = cropFor(t, z)
+        }
+    }
+
+    private fun cropFor(t: CameraTraits, zoom: Float): Rect {
+        val a = t.activeArray
+        val w = (a.width() / zoom).roundToInt()
+        val h = (a.height() / zoom).roundToInt()
+        val left = a.left + (a.width() - w) / 2
+        val top = a.top + (a.height() - h) / 2
+        return Rect(left, top, left + w, top + h)
+    }
+
+    private fun applyExposure(b: CaptureRequest.Builder, t: CameraTraits) {
+        val x = exposure?.takeIf { t.info.hasManualSensor }
+        if (x != null) {
+            val ns = (x.sec * 1e9).toLong()
+            b[CaptureRequest.CONTROL_AE_MODE] = CameraMetadata.CONTROL_AE_MODE_OFF
+            b[CaptureRequest.SENSOR_EXPOSURE_TIME] = ns
+            b[CaptureRequest.SENSOR_SENSITIVITY] = x.iso.roundToInt()
+            b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, 33_333_333L)
+        } else {
+            val fires = flash && CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH in t.aeModes
+            b[CaptureRequest.CONTROL_AE_MODE] = if (fires) CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH else CameraMetadata.CONTROL_AE_MODE_ON
+            b[CaptureRequest.CONTROL_AE_LOCK] = aeLock && !fires
+            if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = t.evRange.clamp((ev / t.evStep).roundToInt())
+            t.fpsRange?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
+        }
+        if (t.hasFlash) b[CaptureRequest.FLASH_MODE] = if (torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
+        if (t.aeRegions) regions(t)?.let { b[CaptureRequest.CONTROL_AE_REGIONS] = it }
+    }
+
+    private fun applyFocus(b: CaptureRequest.Builder, t: CameraTraits) {
+        val f = focus
+        if (f is Focus.Fixed && t.info.hasManualSensor && t.info.nearestFocus > 0) {
+            b[CaptureRequest.CONTROL_AF_MODE] = CameraMetadata.CONTROL_AF_MODE_OFF
+            b[CaptureRequest.LENS_FOCUS_DISTANCE] = f.dioptres.coerceIn(0f, t.info.nearestFocus)
+            return
+        }
+        val wanted = if (f == Focus.Single) CameraMetadata.CONTROL_AF_MODE_AUTO else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        b[CaptureRequest.CONTROL_AF_MODE] = listOf(wanted, CameraMetadata.CONTROL_AF_MODE_AUTO, CameraMetadata.CONTROL_AF_MODE_OFF)
+            .firstOrNull { it in t.afModes } ?: return
+        if (t.afRegions) regions(t)?.let { b[CaptureRequest.CONTROL_AF_REGIONS] = it }
+    }
+
+    /** Coordinates follow the zoomed picture where `CONTROL_ZOOM_RATIO` exists, else the crop. */
+    private fun regions(t: CameraTraits): Array<MeteringRectangle>? {
+        val (x, y) = point ?: return null
+        val area = if (Build.VERSION.SDK_INT >= 30 && t.supports(CaptureRequest.CONTROL_ZOOM_RATIO)) t.activeArray else cropFor(t, zoom.toFloat())
+        val r = FrameGeometry.meteringRect(x, y, area.width(), area.height())
+        // SENSOR coordinates count from the active array's own corner
+        val dx = area.left - t.activeArray.left
+        val dy = area.top - t.activeArray.top
+        return arrayOf(MeteringRectangle(r[0] + dx, r[1] + dy, r[2] - r[0], r[3] - r[1], MeteringRectangle.METERING_WEIGHT_MAX - 1))
+    }
+
+    private fun applyGlobalTone(b: CaptureRequest.Builder, t: CameraTraits) {
+        when {
+            CameraMetadata.TONEMAP_MODE_PRESET_CURVE in t.toneModes -> {
+                b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_PRESET_CURVE
+                b[CaptureRequest.TONEMAP_PRESET_CURVE] = CameraMetadata.TONEMAP_PRESET_CURVE_SRGB
+            }
+            CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in t.toneModes -> {
+                b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE
+                b[CaptureRequest.TONEMAP_CURVE] = SRGB
+            }
+        }
+    }
+
+    companion object {
+        /** In the order of `ManualCamParams.wbPresets`; Camera2 has no colour temperature, but these five presets. */
+        private val AWB = intArrayOf(
+            CameraMetadata.CONTROL_AWB_MODE_AUTO, CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT, CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,
+            CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_SHADE
+        )
+
+        private val SRGB: TonemapCurve by lazy {
+            val points = FloatArray(64) { i -> (i / 2 / 31f).let { x -> val v = x * x; if (i % 2 == 0) v else RawColorScience.linearToSrgb(v) } }
+            TonemapCurve(points, points, points)
+        }
+    }
+}
+
+enum class StillQuality {
+    /** As short a wait as possible. */
+    FAST,
+    /** Little processing, because several frames are merged. */
+    MERGE,
+    /** The best single picture the camera's own processing gives. */
+    BEST
+}
+
+/** One exposure to take. */
+class StillSpec(
+    val jpeg: Boolean,
+    val raw: Boolean,
+    val quality: StillQuality,
+    val controls: Controls,
+    /** Clockwise degrees that turn the sensor picture upright. */
+    val rotation: Int,
+    val maxResolution: Boolean = false
+) {
+    fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
+        controls.apply(b, t)
+        val merge = quality == StillQuality.MERGE
+        val best = quality == StillQuality.BEST && !controls.globalTone
+        b[CaptureRequest.JPEG_ORIENTATION] = rotation
+        b[CaptureRequest.JPEG_QUALITY] = (if (quality == StillQuality.FAST) 95 else 98).toByte()
+        if (t.supports(CaptureRequest.CONTROL_ENABLE_ZSL)) b[CaptureRequest.CONTROL_ENABLE_ZSL] = quality == StillQuality.FAST && controls.exposure == null
+        val noise = if (best) CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY else if (merge) CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL else CameraMetadata.NOISE_REDUCTION_MODE_FAST
+        listOf(noise, CameraMetadata.NOISE_REDUCTION_MODE_FAST).firstOrNull { it in t.noiseModes }?.let { b[CaptureRequest.NOISE_REDUCTION_MODE] = it }
+        val edge = if (best) CameraMetadata.EDGE_MODE_HIGH_QUALITY else if (merge) CameraMetadata.EDGE_MODE_OFF else CameraMetadata.EDGE_MODE_FAST
+        listOf(edge, CameraMetadata.EDGE_MODE_FAST).firstOrNull { it in t.edgeModes }?.let { b[CaptureRequest.EDGE_MODE] = it }
+        if (best && CameraMetadata.TONEMAP_MODE_HIGH_QUALITY in t.toneModes) b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+        if (raw && CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON in t.shadingMapModes) {
+            b[CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE] = CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
+        }
+        if (maxResolution && Build.VERSION.SDK_INT >= 31) b[CaptureRequest.SENSOR_PIXEL_MODE] = CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+    }
+}

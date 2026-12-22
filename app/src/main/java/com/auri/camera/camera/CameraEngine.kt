@@ -1,0 +1,1154 @@
+package com.auri.camera.camera
+
+import android.Manifest
+import android.app.ActivityManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import com.auri.camera.engine.ImagePipeline
+import com.auri.camera.engine.LeicaLowLightPolicy
+import com.auri.camera.engine.LunaAiEngine
+import com.auri.camera.gpu.CiOps
+import com.auri.camera.gpu.Gpu
+import com.auri.camera.gpu.GpuContext
+import com.auri.camera.gpu.GpuImage
+import com.auri.camera.longexp.LongExposureAccumulator
+import com.auri.camera.longexp.LongExposurePacer
+import com.auri.camera.model.AppSettings
+import com.auri.camera.model.CaptureFXStyle
+import com.auri.camera.model.CaptureMode
+import com.auri.camera.model.DeviceCaptureOrientation
+import com.auri.camera.model.ExifMetadata
+import com.auri.camera.model.LensSwitchFX
+import com.auri.camera.model.ManualCamParams
+import com.auri.camera.model.NormalAlgo
+import com.auri.camera.model.RenderParams
+import com.auri.camera.raw.RawCapturePolicy
+import com.auri.camera.raw.RawDeveloper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * The camera (`CameraEngine.swift`): lenses, viewfinder, 3A, all capture modes and the queue behind them.
+ *
+ * Everything runs on one camera thread ([scope]); public methods may be called from any thread and return at once. The
+ * camera is opened, reconfigured and closed only by [bringUp], which compares what is wanted with what runs.
+ */
+class CameraEngine(
+    context: Context,
+    private val settings: AppSettings = AppSettings.shared,
+    private val feedback: CaptureFeedback = CaptureFeedback.None
+) {
+    private val app = context.applicationContext
+    private val thread = HandlerThread("auri-camera").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val scope = CoroutineScope(SupervisorJob() + handler.asCoroutineDispatcher("auri-camera"))
+    private val manager = app.getSystemService(CameraManager::class.java)
+    private val memory = ActivityManager.MemoryInfo().also { app.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
+
+    private val _status = MutableStateFlow(CameraStatus())
+    val status: StateFlow<CameraStatus> = _status.asStateFlow()
+    private val _zoom = MutableStateFlow(ZoomState())
+    val zoom: StateFlow<ZoomState> = _zoom.asStateFlow()
+    private val _telemetry = MutableStateFlow(Telemetry())
+    val telemetry: StateFlow<Telemetry> = _telemetry.asStateFlow()
+    private val _capture = MutableStateFlow(CaptureUi())
+    val capture: StateFlow<CaptureUi> = _capture.asStateFlow()
+    private val _fx = MutableStateFlow(ViewfinderFx())
+    val fx: StateFlow<ViewfinderFx> = _fx.asStateFlow()
+    private val _queue = MutableStateFlow(0)
+    /** Photos being taken or processed. */
+    val processingCount: StateFlow<Int> = _queue.asStateFlow()
+    private val _last = MutableStateFlow<LastPhoto?>(null)
+    val lastPhoto: StateFlow<LastPhoto?> = _last.asStateFlow()
+    private val _first = MutableStateFlow<FirstExposure?>(null)
+    val firstExposure: StateFlow<FirstExposure?> = _first.asStateFlow()
+    private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+
+    private val motion = MotionTracker(app, handler)
+    val level: StateFlow<SpiritLevel> = motion.level
+
+    /** The look, set by the screen. */
+    @Volatile
+    var renderParams = RenderParams()
+        set(value) {
+            val relit = field.authenticLighting != value.authenticLighting
+            field = value
+            if (relit) onCamera { updateBase { it.copy(globalTone = value.authenticLighting) } }
+            live.request()
+        }
+
+    private val live = LiveView(app, handler) { LiveLook(liveParams(), exposure.iso) }
+    private val link = CameraLink(manager, handler, app.cacheDir, ::onResult, ::onLost)
+    private val processor = PhotoProcessor(app, settings)
+    private val gate = CaptureGate((memory / 12).coerceIn(150_000_000L, 700_000_000L)) { _queue.value = it }
+    private val focus = FocusController(scope, ::updateBase, ::startScan, motion::turned, feedback)
+    val focusUi: StateFlow<FocusUi> = focus.ui
+
+    // --- state of the camera thread
+
+    private var traits: Map<String, CameraTraits> = emptyMap()
+    private var lenses = LensSet(emptyList(), null)
+    private var lens: Lens? = null
+    private var route: LensRoute? = null
+    private var wanted = false
+    private var mode = CaptureMode.NORMAL
+    private var maxResolution = false
+    private var bringUpJob: Job? = null
+    private var surface: Surface? = null
+    private var manual = ManualCamParams()
+    private var base = Controls()
+    /** Derives the settings of a special capture; `null` returns to the user's. */
+    private var special: ((Controls) -> Controls)? = null
+    private var controlsPosted = false
+    private var burstJob: Job? = null
+    private var specialJob: Job? = null
+    private var night: NightRun? = null
+    private var longRun: LongRun? = null
+    private var developToken = 0
+    private var visible = false
+
+    /** What the sensor does right now; ISO includes the digital part. */
+    @Volatile
+    private var exposure = Exposure(1.0 / 120, 100f)
+    /** The camera reports its exposure; not every one does. */
+    private var measured = false
+    private var focusDioptres = 0f
+    private var lastTelemetry = 0L
+    /** Frame number, AF state and AE state of the newest viewfinder frame. */
+    private val states = MutableStateFlow(Triple(-1L, 0, 0))
+
+    private class QueuedJob(val job: PhotoJob, val develop: Int?, val pressed: Long)
+
+    private val jobs = Channel<QueuedJob>(Channel.UNLIMITED)
+
+    init {
+        scope.launch(Dispatchers.Default) { for (q in jobs) work(q) }
+    }
+
+    private fun onCamera(block: () -> Unit) {
+        scope.launch { block() }
+    }
+
+    private fun toast(text: String) {
+        _toasts.tryEmit(text)
+    }
+
+    // --- opening and closing
+
+    /** Call when the app becomes visible or the camera permission was granted. */
+    fun start() = onCamera {
+        wanted = true
+        visible = true
+        PhotoQueueService.stop()
+        motion.start()
+        restart()
+    }
+
+    /** Closes the camera; photos on their way are still finished. [leaving]: the app is no longer visible. */
+    fun stop(leaving: Boolean = true) {
+        // Asked for right away: a moment later the system would refuse
+        if (leaving && gate.pending > 0) PhotoQueueService.start(app)
+        onCamera {
+            wanted = false
+            visible = false
+            stopBurst()
+            night?.let { it.stop = true }
+            if (longRun != null) finishLongExposure()
+            motion.stop()
+            focus.clear()
+            base = base.copy(torch = false)
+            restart()
+        }
+    }
+
+    /** For tests and when the process ends. */
+    suspend fun release() {
+        stop()
+        withContext(scope.coroutineContext) { bringUpJob }?.join()
+        link.release()
+        live.release()
+        scope.cancel()
+        thread.quitSafely()
+    }
+
+    fun setScreen(screen: Surface?) = live.setScreen(screen)
+
+    /** Draws the viewfinder again after something outside [renderParams] changed. */
+    fun redraw() = live.request()
+
+    private fun restart() {
+        bringUpJob?.cancel()
+        bringUpJob = scope.launch { bringUp() }
+    }
+
+    private fun onLost(why: String) {
+        Log.w(TAG, "camera lost: $why")
+        longRun?.let { finishLongExposure() }
+        focus.clear()
+        // The service may have come back with other cameras
+        traits = emptyMap()
+        _status.update { it.copy(isRunning = false) }
+        if (wanted) restart()
+    }
+
+    private suspend fun bringUp() {
+        if (!wanted) {
+            // Photos already exposed still need the camera to deliver them
+            withTimeoutOrNull(SHOTS_LIMIT) { while (gate.inFlightSingles > 0 || gate.isExclusive && longRun == null) delay(30) }
+            shutDown()
+            return
+        }
+        val permitted = app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        _status.update { it.copy(hasPermission = permitted) }
+        if (!permitted) return
+        var attempt = 0
+        while (scope.isActive) {
+            try {
+                connect()
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Another app holds the camera, the service restarts, or the phone refuses in its own words
+                Log.w(TAG, "camera start ${attempt + 1} failed", e)
+                shutDown()
+                traits = emptyMap()
+                if (++attempt == 3) _status.update { it.copy(problem = "Camera unavailable — trying again") }
+                delay(min(5_000L, 250L shl min(attempt, 5)))
+            }
+        }
+    }
+
+    private fun shutDown() {
+        link.close()
+        live.close()
+        surface?.release()
+        surface = null
+        _status.update { it.copy(isRunning = false) }
+    }
+
+    private suspend fun connect() {
+        if (traits.isEmpty()) discover()
+        val front = _status.value.isFront
+        val target = (if (front) lenses.front else if (_status.value.macro) lenses.ultraWide else lens ?: lenses.wide)
+            ?: lenses.wide ?: lenses.front ?: throw IOException("This phone has no usable camera")
+        var failure: Exception? = null
+        for (r in target.routes) {
+            val t = traits[r.camera.id] ?: continue
+            for (plan in plans(t)) {
+                if (link.isRunning && link.traits === t && link.plan == plan) {
+                    running(target, r, t)
+                    return
+                }
+                try {
+                    _status.update { it.copy(isRunning = false) }
+                    if (link.traits?.id != t.id) link.close()
+                    link.open(t)
+                    val old = surface
+                    surface = live.open(plan.preview, t.info.sensorOrientation)
+                    link.configure(plan, surface!!)
+                    old?.release()
+                    live.freeOld()
+                    running(target, r, t)
+                    return
+                } catch (e: IOException) {
+                    failure = e
+                } catch (e: android.hardware.camera2.CameraAccessException) {
+                    failure = e
+                } catch (e: IllegalArgumentException) {
+                    // A hidden id or a stream combination this phone does not have
+                    failure = e
+                }
+                Log.w(TAG, "camera ${t.id} with $plan: ${failure.message}")
+            }
+        }
+        throw failure ?: IOException("No camera")
+    }
+
+    private fun discover() {
+        traits = CameraTraits.probe(manager)
+        lenses = LensSet.of(traits.values.map { it.info })
+        // Lens objects of an earlier search are gone
+        lens = lens?.let { old -> lenses.back.find { it.kind == old.kind && it.focalMM == old.focalMM } }
+        _status.update {
+            val front = it.isFront && lenses.front != null || lenses.wide == null && lenses.front != null
+            it.copy(
+                isFront = front, lensStops = lenses.stops(front), minZoom = if (front) 1.0 else lenses.minZoom,
+                maxZoom = maxZoom(front), hasMacro = lenses.ultraWide?.camera?.let { c -> c.nearestFocus > 5f } == true
+            )
+        }
+        publishZoom(_zoom.value.zoom)
+    }
+
+    private fun maxZoom(front: Boolean) = if (front) min(FRONT_ZOOM, lenses.front?.digitalZoom ?: 1.0) else lenses.maxZoom
+
+    private fun plans(t: CameraTraits): List<StreamPlan> {
+        if (mode == CaptureMode.LONG_EXP) {
+            val cap = LongExposureAccumulator.config(app, settings.longExpMode.value).let { max(it.maxWidth, it.maxHeight) }
+            // The sums take 20 bytes a pixel
+            val size = if (memory < 7_000_000_000L) min(cap, 2560) else cap
+            return listOf(StreamPlan(t.previewSize(size), null, null), StreamPlan(t.previewSize(VIEW), null, null))
+        }
+        val view = t.previewSize(VIEW)
+        val raw = t.rawSize.takeIf { t.info.hasRaw }
+        return listOfNotNull(
+            if (maxResolution) StreamPlan(view, t.maxJpegSize, null, maxResolution = true) else null,
+            StreamPlan(view, t.jpegSize, raw), StreamPlan(view, t.jpegSize, null), StreamPlan(t.previewSize(1280), t.jpegSize, null)
+        ).distinct()
+    }
+
+    private fun running(l: Lens, r: LensRoute, t: CameraTraits) {
+        if (route?.camera?.id != r.camera.id) focus.clear()
+        lens = l
+        route = r
+        focus.hasAutoFocus = t.hasAutoFocus
+        base = baseFor(l, r)
+        applyNow()
+        _status.update {
+            it.copy(
+                isRunning = true, problem = null, hasFlash = t.hasFlash, canFocusManually = t.info.hasManualSensor && t.info.nearestFocus > 0,
+                canExposeManually = t.info.hasManualSensor, maxPhotoMP = ((t.maxJpegSize ?: t.jpegSize)?.let { s -> s.width * s.height / 1e6 } ?: 12.0).roundToInt(),
+                lensTag = if (it.macro) PhysicalLensKind.MACRO.rawValue else l.kind.rawValue
+            )
+        }
+        publishRaw()
+    }
+
+    // --- controls
+
+    private fun localZoom(l: Lens) = lenses.localZoom(_zoom.value.zoom, l, _status.value.macro)
+
+    private fun baseFor(l: Lens, r: LensRoute): Controls = Controls(
+        zoom = localZoom(l) * r.zoomAtNative, torch = _status.value.flash == FlashMode.TORCH, globalTone = renderParams.authenticLighting
+    ).withManual(r.camera)
+
+    private fun Controls.withManual(c: CameraInfo): Controls {
+        val m = manual
+        val fixed = m.manualFocus >= 0
+        return copy(
+            ev = m.ev, wbPreset = m.wbPreset, exposure = ExposurePlans.manual(m, this@CameraEngine.exposure, c.limits),
+            focus = when {
+                focusUi.value.isLocked -> focus
+                // 1 is infinity, as on iOS
+                fixed -> Focus.Fixed((1 - min(1f, m.manualFocus)) * c.nearestFocus)
+                focus is Focus.Fixed -> Focus.Continuous
+                else -> focus
+            }
+        )
+    }
+
+    private fun updateBase(change: (Controls) -> Controls) {
+        base = change(base)
+        applySoon()
+    }
+
+    /** Several changes in a row, as from a pinch, become one request. */
+    private fun applySoon() {
+        if (controlsPosted) return
+        controlsPosted = true
+        handler.post {
+            controlsPosted = false
+            applyNow()
+        }
+    }
+
+    private fun current() = special?.invoke(base) ?: base
+
+    private fun applyNow() {
+        if (!link.isRunning) return
+        try {
+            link.repeat(current())
+        } catch (e: IOException) {
+            Log.w(TAG, "viewfinder settings refused", e)
+        }
+    }
+
+    private fun setSpecial(change: ((Controls) -> Controls)?) {
+        special = change
+        applyNow()
+    }
+
+    fun applyManualParams(m: ManualCamParams) = onCamera {
+        manual = m
+        val c = route?.camera ?: return@onCamera
+        if (m.manualFocus >= 0 && !focusUi.value.isLocked && focusUi.value.isTapActive) focus.resume()
+        updateBase { it.withManual(c) }
+    }
+
+    fun cycleFlash() = onCamera {
+        feedback.tick()
+        val next = FlashMode.entries[(_status.value.flash.ordinal + 1) % 3]
+        _status.update { it.copy(flash = next) }
+        updateBase { it.copy(torch = next == FlashMode.TORCH) }
+    }
+
+    private fun onResult(r: TotalCaptureResult) {
+        val sec = (r[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 0L) / 1e9
+        val iso = (r[CaptureResult.SENSOR_SENSITIVITY] ?: 0) * (r[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST] ?: 100) / 100f
+        measured = sec > 0 && iso > 0
+        if (special == null && measured) exposure = Exposure(sec, iso)
+        r[CaptureResult.LENS_FOCUS_DISTANCE]?.let { focusDioptres = it }
+        val af = r[CaptureResult.CONTROL_AF_STATE]
+        val ae = r[CaptureResult.CONTROL_AE_STATE]
+        states.value = Triple(r.frameNumber, af ?: 0, ae ?: 0)
+        focus.onState(r.frameNumber, af, ae)
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTelemetry < 350 || special != null) return
+        lastTelemetry = now
+        val x = exposure
+        val aperture = (r[CaptureResult.LENS_APERTURE]?.toDouble() ?: route?.camera?.aperture ?: 1.8)
+        val ev = LunaAiEngine.ev100(aperture, x.sec, x.iso.toDouble())
+        val tier = LunaAiEngine.sceneTier(ev, x.iso.toDouble())
+        val old = _telemetry.value
+        if (abs(x.iso - old.iso) > 15 || abs(x.sec - old.shutterSec) > 0.002 || tier != old.sceneTier || aperture != old.aperture) {
+            _telemetry.value = Telemetry(x.iso, x.sec, aperture, ev, tier)
+        }
+    }
+
+    /** The screen's look with what the camera measured. */
+    private fun liveParams(): RenderParams {
+        val t = _telemetry.value
+        val z = _zoom.value.zoom
+        val p = renderParams
+        return p.copy(
+            sceneTier = t.sceneTier, exposureSec = t.shutterSec, lensAperture = t.aperture, zoomRatio = max(0.5, z).toFloat(),
+            aperture = p.aperture.copy(orientation = level.value.orientation.rawValue, depthZoom = max(1.0, z))
+        )
+    }
+
+    // --- focus
+
+    private suspend fun startScan(): Long = link.once(current()) {
+        it[CaptureRequest.CONTROL_AF_TRIGGER] = CameraMetadata.CONTROL_AF_TRIGGER_START
+        it[CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER] = CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE
+    }
+
+    private fun sensorPoint(x: Float, y: Float, width: Float, height: Float): Pair<Float, Float> {
+        val s = _status.value
+        return FrameGeometry.viewToSensor(x, y, width, height, live.frameAspect, s.isFront, link.traits?.info?.sensorOrientation ?: 90)
+    }
+
+    fun tapToFocus(x: Float, y: Float, viewWidth: Float, viewHeight: Float) = onCamera {
+        if (canChange()) focus.tap(sensorPoint(x, y, viewWidth, viewHeight))
+    }
+
+    fun lockAeAf(x: Float, y: Float, viewWidth: Float, viewHeight: Float) = onCamera {
+        if (canChange()) focus.lock(sensorPoint(x, y, viewWidth, viewHeight))
+    }
+
+    fun resumeContinuousAF() = onCamera { if (canChange()) focus.resume() }
+
+    private fun canChange() = link.isRunning && !gate.isExclusive
+
+    /** Keeps the lens where it is for a burst. Lenses that are held already, or have no autofocus, need nothing. */
+    private suspend fun holdFocus(limitMs: Long): Boolean {
+        if (base.focus != Focus.Continuous || link.traits?.hasAutoFocus != true) return false
+        return try {
+            val frame = startScan()
+            withTimeoutOrNull(limitMs) { states.first { it.first >= frame && it.second in LOCKED_AF } }
+            true
+        } catch (e: IOException) {
+            Log.w(TAG, "focus not held", e)
+            false
+        }
+    }
+
+    private suspend fun releaseFocus() {
+        try {
+            link.once(current()) { it[CaptureRequest.CONTROL_AF_TRIGGER] = CameraMetadata.CONTROL_AF_TRIGGER_CANCEL }
+        } catch (e: IOException) {
+            Log.d(TAG, "focus was released with the camera: ${e.message}")
+        }
+    }
+
+    // --- lenses
+
+    fun selectLens(index: Int) = onCamera {
+        val stop = _status.value.lensStops.getOrNull(index) ?: return@onCamera
+        if (gate.isExclusive) return@onCamera
+        val curtain = settings.lensSwitchFX.value == LensSwitchFX.SHUTTER_CLOSE
+        if (curtain) {
+            feedback.lensShutter(closing = true)
+            _fx.update { it.copy(lensCurtainClosed = true) }
+        }
+        _status.update { it.copy(macro = false) }
+        changeZoom(stop.displayZoom)
+        if (curtain) scope.launch {
+            bringUpJob?.join()
+            delay(140)
+            feedback.lensShutter(closing = false)
+            _fx.update { it.copy(lensCurtainClosed = false) }
+        }
+    }
+
+    fun setContinuousZoom(zoom: Double) = onCamera {
+        if (gate.isExclusive) return@onCamera
+        val s = _status.value
+        changeZoom(if (s.macro) zoom.coerceIn(MACRO_ZOOM) else zoom.coerceIn(s.minZoom, s.maxZoom))
+    }
+
+    private fun changeZoom(zoom: Double) {
+        val s = _status.value
+        publishZoom(zoom)
+        val next = if (s.isFront) lenses.front else if (s.macro) lenses.ultraWide else lenses.lensFor(zoom, lens)
+        if (next == null) return
+        val r = route
+        if (next === lens && r != null) {
+            updateBase { it.copy(zoom = localZoom(next) * r.zoomAtNative) }
+            _status.update { it.copy(lensTag = if (it.macro) PhysicalLensKind.MACRO.rawValue else next.kind.rawValue) }
+            publishRaw()
+        } else {
+            lens = next
+            restart()
+        }
+    }
+
+    private fun publishZoom(zoom: Double) {
+        val s = _status.value
+        val main = (if (s.isFront) lenses.front else lenses.wide)?.focalMM ?: 24
+        _zoom.value = ZoomState(zoom, max(13, (main * zoom).roundToInt()))
+        val nearest = s.lensStops.indices.minByOrNull { abs(s.lensStops[it].displayZoom - zoom) } ?: 0
+        if (!s.macro && nearest != s.activeLensIndex) _status.update { it.copy(activeLensIndex = nearest) }
+    }
+
+    private fun rawUsable(): Boolean = lens?.let { localZoom(it) < 1.01 } == true && link.plan?.raw != null
+
+    private fun publishRaw() {
+        val raw = rawUsable()
+        if (raw != _status.value.hasRaw) _status.update { it.copy(hasRaw = raw) }
+    }
+
+    fun toggleMacroMode() = onCamera {
+        val s = _status.value
+        if (s.isFront || !s.hasMacro || gate.isExclusive) return@onCamera
+        feedback.tick()
+        _status.update { it.copy(macro = !s.macro) }
+        changeZoom(1.0)
+    }
+
+    fun toggleFrontBack() = onCamera {
+        if (gate.isExclusive) return@onCamera
+        val front = !_status.value.isFront
+        if ((if (front) lenses.front else lenses.wide) == null) return@onCamera
+        feedback.tick()
+        _status.update {
+            it.copy(
+                isFront = front, macro = false, lensStops = lenses.stops(front), minZoom = if (front) 1.0 else lenses.minZoom,
+                maxZoom = maxZoom(front)
+            )
+        }
+        lens = if (front) lenses.front else lenses.wide
+        publishZoom(1.0)
+        restart()
+    }
+
+    /** Ends special captures of the old mode and prepares the camera for the new one. */
+    fun handleModeChanged(to: CaptureMode, m: ManualCamParams = manual) = onCamera {
+        if (to != CaptureMode.NIGHT) night?.let { finishNight() }
+        if (to != CaptureMode.LONG_EXP) longRun?.let { finishLongExposure() }
+        manual = m
+        val streams = (mode == CaptureMode.LONG_EXP) != (to == CaptureMode.LONG_EXP)
+        mode = to
+        // At once: a shutter press right behind this must find the camera restarting and wait for it.
+        // A long exposure that is still being finished needs the viewfinder thread, not the camera
+        if (streams) restart()
+    }
+
+    /** The long exposure scene decides the size of the stream. */
+    fun longExposureSceneChanged() = onCamera { if (mode == CaptureMode.LONG_EXP && longRun == null) restart() }
+
+    // --- capture
+
+    fun triggerCapture(m: CaptureMode) {
+        scope.launch {
+            // Pressed while a lens or mode change is under way: the photo follows as soon as the camera is ready
+            if (!ready()) withTimeoutOrNull(READY_LIMIT) { while (!ready()) delay(20) } ?: return@launch
+            capture(m)
+        }
+    }
+
+    private fun ready() = link.isRunning && bringUpJob?.isActive != true
+
+    private fun capture(m: CaptureMode) {
+        if (night != null) return finishNight()
+        if (longRun != null) return finishLongExposure()
+        if (m == CaptureMode.FAST || m == CaptureMode.NORMAL) {
+            single(m, isBurst = false)
+            return
+        }
+        if (gate.inFlightSingles > 0) return
+        if (m == CaptureMode.UP && gate.pending > 0) {
+            toast("Finishing queued photos — tap Ultra Pixel again in a moment")
+            return
+        }
+        if (!gate.tryExclusive()) return
+        specialJob = scope.launch {
+            try {
+                when (m) {
+                    CaptureMode.NIGHT -> runNight()
+                    CaptureMode.LONG_EXP -> runLongExposure()
+                    CaptureMode.DOUBLE_EXP -> runDoubleExposure()
+                    else -> runBurst(m)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Camera, storage and GPU all end here: the photo is lost, the camera goes on
+                Log.w(TAG, "$m failed", e)
+                toast(e.message ?: "The photo could not be taken")
+            } finally {
+                withContext(NonCancellable) {
+                    night = null
+                    longRun = null
+                    live.onFrame = null
+                    live.paused = false
+                    setSpecial(null)
+                    _fx.update { it.copy(frozenFrame = null, longPreview = null) }
+                    _capture.update { it.copy(isCapturing = false, nightRemainingSec = 0.0, longElapsedSec = 0.0, longFrames = 0) }
+                    gate.endExclusive()
+                }
+            }
+        }
+    }
+
+    private fun shot(m: CaptureMode, o: DeviceCaptureOrientation = level.value.orientation): Shot {
+        val t = checkNotNull(link.traits)
+        val p = liveParams()
+        return Shot(
+            t, p.copy(aperture = p.aperture.copy(orientation = o.rawValue)), m, _telemetry.value.sceneTier,
+            o.photoRotationAngle(t.info.front, t.info.sensorOrientation), t.info.front, _zoom.value.focalMM
+        )
+    }
+
+    private fun rawBytes() = link.plan?.raw?.let { it.width * 2L * it.height } ?: 0
+    private fun jpegBytes() = link.plan?.jpeg?.let { it.width.toLong() * it.height / 2 } ?: 0
+
+    private fun flashFires() = _status.value.flash == FlashMode.ON && link.traits?.hasFlash == true && base.exposure == null
+
+    private fun single(m: CaptureMode, isBurst: Boolean): Boolean {
+        if (gate.isExclusive) return false
+        val fast = m == CaptureMode.FAST
+        val algo = if (fast) NormalAlgo.HARDWARE_ISP else settings.normalAlgo.value
+        val needsRaw = algo != NormalAlgo.HARDWARE_ISP
+        val saveRaw = settings.saveRawDng.value
+        val wantsRaw = needsRaw || saveRaw
+        val rawOk = wantsRaw && rawUsable()
+        val flash = flashFires()
+        val metered = exposure
+        val wantedFrames = when {
+            !rawOk -> 0
+            algo != NormalAlgo.RAW_HDR || isBurst -> 1
+            else -> LeicaLowLightPolicy.rawBurstFrameCount(metered.iso, metered.sec, flash)
+        }
+        val rawCount = if (wantedFrames > 1) gate.framesThatFit(wantedFrames, rawBytes()) else wantedFrames
+        val size = jpegBytes() + rawCount * rawBytes()
+        if (!gate.hasRoom(wantsRaw, size)) {
+            toast("Processing queue full (${CaptureGate.depth(wantsRaw)}) — draining…")
+            return false
+        }
+        gate.beginSingle(size)
+        val s = shot(m)
+        val develops = !fast && !isBurst && !s.params.aperture.enabled && gate.pending == 1 && settings.captureFX.value == CaptureFXStyle.FILM_DEVELOP
+        val token = ++developToken
+        val pressed = SystemClock.elapsedRealtime()
+        feedback.shutter(isCurtain = !develops, isX2D = !s.params.body.isXPan)
+        _fx.update {
+            if (develops) it.copy(developPhase = 1) else it.copy(developPhase = 0, frozenFrame = null, curtainToken = it.curtainToken + 1)
+        }
+        if (develops) scope.launch {
+            val frame = live.snapshot()
+            if (token == developToken) _fx.update { if (it.developPhase == 1) it.copy(frozenFrame = frame) else it }
+        }
+        val controls = current()
+        val limits = s.traits.info.limits
+        scope.launch {
+            try {
+                val quality = if (fast || isBurst || needsRaw && rawOk) StillQuality.FAST else StillQuality.BEST
+                val specs = ArrayList<StillSpec>()
+                if (rawCount > 1) {
+                    val dark = if (base.exposure == null && s.traits.info.hasManualSensor) {
+                        val plan = RawCapturePolicy.planHdrBurst(
+                            (metered.sec * 1e9).toLong(), metered.iso.roundToInt(), live.clippedShare(), (limits.minSec * 1e9).toLong(), desiredFrames = rawCount
+                        )
+                        Exposure(plan.exposureTimeNs / 1e9, min(plan.iso.toFloat(), limits.maxIso))
+                    } else null
+                    repeat(rawCount) {
+                        specs += StillSpec(false, true, StillQuality.MERGE, controls.copy(exposure = dark ?: controls.exposure, aeLock = true, awbLock = true), s.rotation)
+                    }
+                }
+                if (flash) meterFlash()
+                specs += StillSpec(true, rawCount == 1, quality, controls.copy(flash = flash), s.rotation)
+                val shots = link.shoot(specs)
+                val timeout = SHOT_LIMIT + (specs.sumOf { it.controls.exposure?.sec ?: 0.5 } * 1000).toLong()
+                val jpeg = link.await(shots.last(), timeout)
+                val raws = shots.mapNotNull { p -> if (!p.spec.raw) null else tryAwait(p, timeout)?.takeIf { it.raw != null } }
+                if (flash) setSpecial(null)
+                // A single frame is what the sensor metered, so nothing is missing
+                val product = if (rawCount > 1) metered.product else 0.0
+                val zoomed = !rawOk && link.plan?.raw != null
+                enqueue(SingleJob(s, size, raws, jpeg, algo, product, saveRaw, settings.keepOriginal.value, zoomed), token.takeIf { develops }, pressed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "photo failed", e)
+                if (flash) setSpecial(null)
+                if (token == developToken) _fx.update { it.copy(developPhase = 0, frozenFrame = null) }
+                toast(e.message ?: "The photo could not be taken")
+            } finally {
+                gate.endSingle(size)
+            }
+        }
+        return true
+    }
+
+    private suspend fun tryAwait(p: PendingFrame, timeoutMs: Long): Frame? = try {
+        link.await(p, timeoutMs)
+    } catch (e: IOException) {
+        Log.w(TAG, "a frame is missing", e)
+        null
+    }
+
+    /** Lets the camera measure with a short pre-flash. */
+    private suspend fun meterFlash() {
+        setSpecial { it.copy(flash = true, aeLock = false) }
+        val frame = link.once(current()) {
+            it[CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER] = CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START
+        }
+        withTimeoutOrNull(FLASH_LIMIT) { states.first { it.first > frame && it.third in METERED_AE } }
+    }
+
+    fun startBurstCapture(m: CaptureMode) {
+        if (m != CaptureMode.NORMAL && m != CaptureMode.FAST) return triggerCapture(m)
+        onCamera {
+            if (gate.isExclusive || !link.isRunning) return@onCamera
+            stopBurst()
+            val raw = m == CaptureMode.NORMAL && (settings.normalAlgo.value != NormalAlgo.HARDWARE_ISP || settings.saveRawDng.value)
+            developToken++
+            _fx.update { it.copy(developPhase = 0, frozenFrame = null) }
+            _capture.update { it.copy(isBurst = true, burstCount = 0) }
+            burstJob = scope.launch {
+                while (gate.pending < CaptureGate.depth(raw) && single(m, isBurst = true)) {
+                    _capture.update { it.copy(burstCount = it.burstCount + 1) }
+                    delay(if (raw) 420 else 280)
+                }
+                _capture.update { it.copy(isBurst = false) }
+            }
+        }
+    }
+
+    fun stopBurstCapture() = onCamera { stopBurst() }
+
+    private fun stopBurst() {
+        burstJob?.cancel()
+        burstJob = null
+        if (_capture.value.isBurst || _capture.value.burstCount != 0) _capture.update { it.copy(isBurst = false, burstCount = 0) }
+    }
+
+    // --- HQ, HQ RAW, Ultra Pixel
+
+    private suspend fun runBurst(m: CaptureMode) {
+        val isUp = m == CaptureMode.UP
+        val s0 = shot(m)
+        val native = isUp && s0.traits.maxJpegSize != null
+        feedback.shutter(isCurtain = true, isX2D = !s0.params.body.isXPan)
+        val label = when {
+            m == CaptureMode.HQ_RAW -> "HQ RAW · Burst"
+            native -> "ULTRA PIXEL · ${_status.value.maxPhotoMP}MP Burst"
+            isUp -> "ULTRA PIXEL · Burst"
+            else -> "HQ · Multi-Frame Burst"
+        }
+        _capture.update { it.copy(isCapturing = true, hqFrames = 0, hqTarget = 0, progress = 0.05, label = label) }
+        _fx.update { it.copy(frozenFrame = live.snapshot()) }
+        val full = native && useMaxResolution(true)
+        var held = false
+        try {
+            val raw = m == CaptureMode.HQ_RAW && rawUsable()
+            val count = when {
+                isUp -> if (full) 4 else 6
+                m == CaptureMode.HQ_RAW -> 3
+                else -> if (s0.params.body.isXPan) 5 else 4
+            }
+            _capture.update { it.copy(hqTarget = count) }
+            held = holdFocus(250)
+            setSpecial { it.copy(aeLock = true, awbLock = true) }
+            val spec = StillSpec(!raw, raw, if (full) StillQuality.BEST else StillQuality.MERGE, current(), s0.rotation, full)
+            val shots = link.shoot(List(count) { spec })
+            for ((i, p) in shots.withIndex()) scope.launch {
+                try {
+                    p.exposed.await()
+                } catch (_: IOException) {
+                    return@launch
+                }
+                _capture.update {
+                    val done = max(it.hqFrames, i + 1)
+                    it.copy(
+                        hqFrames = done, progress = 0.40 * done / count,
+                        label = if (done < count) it.label else if (isUp) "ULTRA PIXEL · Receiving Burst..." else "HQ · Receiving Burst..."
+                    )
+                }
+                feedback.haptic(Haptic.LIGHT)
+            }
+            val timeout = SHOT_LIMIT + (count * (spec.controls.exposure?.sec ?: exposure.sec) * 1000).toLong() + if (full) 6_000 else 0
+            val frames = shots.mapNotNull { tryAwait(it, timeout) }.filter { it.jpeg != null || it.raw != null }
+            if (frames.isEmpty()) throw IOException("No burst frames captured")
+            val size = frames.sumOf { (it.jpeg?.size ?: 0) + if (it.raw != null) rawBytes() else 0L }
+            val job = MergeJob(s0, size, frames, count, if (isUp && !full) 2.0 else 1.0)
+            if (isUp) {
+                // The largest pictures of the app: nothing else may be processed or taken meanwhile
+                _capture.update { it.copy(label = "ULTRA PIXEL · Aligning & Merging...", progress = 0.56) }
+                publish(processor.process(job), job.shot)
+                _capture.update { it.copy(progress = 1.0) }
+            } else {
+                enqueue(job)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                setSpecial(null)
+                if (held) releaseFocus()
+                if (full) useMaxResolution(false)
+            }
+        }
+    }
+
+    /** Restarts the session for the full-resolution sensor mode, or back. `false` when the camera refused it. */
+    private suspend fun useMaxResolution(on: Boolean): Boolean {
+        maxResolution = on
+        restart()
+        bringUpJob?.join()
+        if (on && link.plan?.maxResolution != true) maxResolution = false
+        return maxResolution
+    }
+
+    // --- night
+
+    private class NightRun(@Volatile var stop: Boolean = false, var frames: Int = 0)
+
+    private fun finishNight() {
+        val n = night ?: return
+        n.stop = true
+        feedback.haptic(Haptic.MEDIUM)
+        _capture.update { it.copy(label = if (n.frames > 0) "FINISHING NIGHT STACK..." else "FINISHING 1ST FRAME...") }
+    }
+
+    private suspend fun runNight() {
+        val run = NightRun().also { night = it }
+        val seconds = settings.nightSeconds.value
+        val tripod = level.value.isTripodSteady
+        val s = shot(CaptureMode.NIGHT)
+        val camera = s.traits.info
+        val flash = _status.value.flash == FlashMode.ON
+        val raw = rawUsable() && !flash
+        feedback.shutter(isCurtain = true, isX2D = !s.params.body.isXPan)
+        val kind = if (raw) "16-bit Bayer RAW" else "OIS"
+        _capture.update {
+            it.copy(
+                isCapturing = true, nightRemainingSec = seconds.toDouble(), nightFrames = 0, progress = 0.04,
+                label = if (tripod) "NIGHT · $kind Tripod" else "NIGHT · $kind Stack"
+            )
+        }
+        _fx.update { it.copy(frozenFrame = live.snapshot()) }
+        live.paused = true
+        val began = SystemClock.elapsedRealtime()
+        val clock = scope.launch {
+            while (isActive && !run.stop) {
+                val left = max(0.0, seconds - (SystemClock.elapsedRealtime() - began) / 1000.0)
+                _capture.update { it.copy(nightRemainingSec = left) }
+                delay(80)
+            }
+        }
+        val held = holdFocus(700)
+        try {
+            val slow = if (camera.hasManualSensor) {
+                ExposurePlans.night(exposure, camera.limits, tripod, _zoom.value.zoom, _telemetry.value.sceneTier, camera.hasOis)
+            } else null
+            val frameSize = if (raw) rawBytes() else jpegBytes()
+            val target = gate.framesThatFit(ExposurePlans.nightFrames(slow != null, seconds, tripod), frameSize)
+            val controls = base.copy(exposure = slow ?: base.exposure, aeLock = true, awbLock = true)
+            val spec = StillSpec(!raw, raw, StillQuality.MERGE, controls, s.rotation)
+            val timeout = SHOT_LIMIT + ((slow?.sec ?: 0.2) * IN_FLIGHT * 1000).toLong()
+            val deadline = began + (max(seconds, 2) + 3) * 1000L
+            val taken = ArrayList<Frame>()
+            val waiting = ArrayDeque<PendingFrame>()
+            var attempts = 0
+            while (taken.size < target && SystemClock.elapsedRealtime() < deadline && !(run.stop && taken.isNotEmpty())) {
+                // Several requests ahead, so that the sensor never waits for the app
+                // Even a photo that is stopped at once gets its first frame
+                while ((!run.stop || attempts == 0) && waiting.size < IN_FLIGHT && taken.size + waiting.size < target && attempts < target + 4) {
+                    waiting += link.shoot(listOf(spec))
+                    attempts++
+                }
+                val f = tryAwait(waiting.removeFirstOrNull() ?: break, timeout) ?: continue
+                if (raw && f.raw == null || !raw && f.jpeg == null) continue
+                if (taken.isNotEmpty() && !sameExposure(taken[0], f)) continue
+                taken += f
+                run.frames = taken.size
+                _capture.update { it.copy(nightFrames = taken.size, progress = min(0.72, 0.72 * taken.size / max(1, target))) }
+                if (!run.stop) feedback.haptic(Haptic.LIGHT)
+            }
+            waiting.forEach { link.drop(it, "not needed") }
+            if (taken.isEmpty()) throw IOException("No night frames captured")
+            var highlight: Frame? = null
+            if (!run.stop && slow != null) {
+                val short = ExposurePlans.nightHighlight(slow, camera.limits, _zoom.value.zoom)
+                highlight = tryAwait(link.shoot(listOf(StillSpec(true, false, StillQuality.MERGE, controls.copy(exposure = short), s.rotation)))[0], timeout)
+            }
+            enqueue(NightJob(s, taken.size * frameSize, taken, highlight, tripod))
+        } finally {
+            clock.cancel()
+            withContext(NonCancellable) { if (held) releaseFocus() }
+        }
+    }
+
+    private fun sameExposure(a: Frame, b: Frame): Boolean {
+        fun sec(f: Frame) = (f.result[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 0L) / 1e9
+        fun iso(f: Frame) = (f.result[CaptureResult.SENSOR_SENSITIVITY] ?: 0).toFloat()
+        return LeicaLowLightPolicy.withinExposureProductGate(sec(a), iso(a), sec(b), iso(b), 0.12)
+    }
+
+    // --- long exposure
+
+    private class LongRun {
+        val finish = CompletableDeferred<Unit>()
+    }
+
+    private fun finishLongExposure() {
+        longRun?.finish?.complete(Unit)
+    }
+
+    private suspend fun runLongExposure() {
+        val run = LongRun().also { longRun = it }
+        if (mode != CaptureMode.LONG_EXP) {
+            mode = CaptureMode.LONG_EXP
+            restart()
+        }
+        bringUpJob?.join()
+        if (!link.isRunning) throw IOException("The camera is not ready")
+        val scene = settings.longExpMode.value
+        val seconds = settings.longExpSeconds.value.toDouble()
+        val o = level.value.orientation
+        val s = shot(CaptureMode.LONG_EXP, o)
+        val config = LongExposureAccumulator.config(app, scene)
+        val stream = link.plan!!.preview
+        // No larger than the frames: more pixels would only cost memory
+        val (w, h) = ExposurePlans.longExposureSize(s.params.body, o, min(max(config.maxWidth, config.maxHeight), max(stream.width, stream.height)))
+        val stack = LongExposureAccumulator(app, w, h, scene, exposure.iso)
+        val title = scene.fullTitle.uppercase()
+        feedback.shutter(isCurtain = true, isX2D = false)
+        _capture.update {
+            it.copy(
+                isCapturing = true, longElapsedSec = 0.0, longTargetSec = seconds, longFrames = 0, progress = 0.0,
+                label = if (seconds > 0) "$title · ${seconds.toInt()}s" else "$title · BULB"
+            )
+        }
+        _fx.update { it.copy(longPreview = live.snapshot()) }
+        val exif = liveExif(s)
+        val held = holdFocus(700)
+        try {
+            val x = if (s.traits.info.hasManualSensor) ExposurePlans.longExposure(scene, exposure, s.traits.info.limits) else null
+            setSpecial { it.copy(exposure = x, ev = 0f, awbLock = true, aeLock = false) }
+            val began = SystemClock.elapsedRealtime()
+            val pacer = LongExposurePacer()
+            live.onFrame = { gpu, full ->
+                val step = pacer.next((SystemClock.elapsedRealtime() - began) / 1000.0)
+                if (step != LongExposurePacer.Step.SKIP) try {
+                    uprightCrop(gpu, full(), o, s.params).use { stack.addFrame(gpu, it, level.value.isTripodSteady) }
+                    val count = stack.frameCount
+                    _capture.update { it.copy(longFrames = count) }
+                    if (step == LongExposurePacer.Step.ADD_AND_PREVIEW) stack.preview(gpu)?.use { p ->
+                        val turned = FrameGeometry.toPortraitScreen(o)
+                        val bitmap = if (turned == 1) gpu.download(p) else RawDeveloper.applyOrientationShader(gpu, p, turned).use { gpu.download(it) }
+                        _fx.update { it.copy(longPreview = bitmap) }
+                    }
+                } catch (e: IllegalStateException) {
+                    Log.e(TAG, "long exposure frame lost", e)
+                }
+            }
+            val limit = if (seconds > 0) seconds else 60.0
+            while (!run.finish.isCompleted) {
+                val t = (SystemClock.elapsedRealtime() - began) / 1000.0
+                _capture.update { it.copy(longElapsedSec = t, progress = if (seconds > 0) min(0.8, 0.8 * t / seconds) else 0.0) }
+                if (t >= limit) break
+                withTimeoutOrNull(60) { run.finish.await() }
+            }
+            live.onFrame = null
+            setSpecial(null)
+            _capture.update { it.copy(label = "Rendering ${scene.fullTitle}...", progress = 0.80) }
+            // Runs on the viewfinder's GL thread, so after its last frame
+            publish(processor.longExposure(GpuContext.preview, stack, s, scene, exif), s)
+        } finally {
+            live.onFrame = null
+            withContext(NonCancellable) {
+                GpuContext.preview.submit { stack.close() }
+                if (held) releaseFocus()
+            }
+        }
+    }
+
+    private fun uprightCrop(gpu: Gpu, frame: GpuImage, o: DeviceCaptureOrientation, p: RenderParams): GpuImage {
+        val turn = FrameGeometry.toUpright(o)
+        val upright = if (turn == 1) frame else frame.use { RawDeveloper.applyOrientationShader(gpu, it, turn) }
+        val r = ImagePipeline.cropToBody(upright.width, upright.height, p.body)
+        if (r.width() == upright.width && r.height() == upright.height) return upright
+        return upright.use { CiOps.crop(gpu, it, r.left, r.top, r.width(), r.height()) }
+    }
+
+    private fun liveExif(s: Shot): ExifMetadata = ExifMetadata(
+        make = Build.MANUFACTURER, model = Build.MODEL, focal35 = s.focalMM, fNumber = _telemetry.value.aperture,
+        exposureTime = exposure.sec.takeIf { measured }, iso = exposure.iso.roundToInt().takeIf { measured },
+        dateTime = ExifMetadata.formatExifDate(System.currentTimeMillis())
+    ).withTags()
+
+    // --- double exposure
+
+    private suspend fun runDoubleExposure() {
+        val before = _first.value
+        val o = before?.orientation ?: level.value.orientation
+        val s = shot(CaptureMode.DOUBLE_EXP, o)
+        val flash = flashFires()
+        feedback.shutter(isCurtain = true, isX2D = !s.params.body.isXPan)
+        _capture.update { it.copy(isCapturing = true, label = "") }
+        _fx.update { it.copy(curtainToken = it.curtainToken + 1) }
+        if (flash) meterFlash()
+        val frame = link.await(link.shoot(listOf(StillSpec(true, false, StillQuality.BEST, base.copy(flash = flash), s.rotation)))[0], SHOT_LIMIT + 1_000)
+        setSpecial(null)
+        val image = withContext(Dispatchers.Default) { processor.decode(s, frame) }
+        // Cleared while the second picture was taken: this one becomes the first
+        val first = _first.value
+        if (first == null) {
+            _first.value = FirstExposure(image, o)
+            return
+        }
+        publish(processor.doubleExposure(first.image, image, s, processor.exif(s, frame)), s)
+        _first.value = null
+    }
+
+    fun clearDoubleExposure() {
+        _first.value = null
+    }
+
+    // --- processing
+
+    private fun enqueue(job: PhotoJob, develop: Int? = null, pressed: Long = 0) {
+        gate.jobQueued(job.size)
+        jobs.trySend(QueuedJob(job, develop, pressed))
+    }
+
+    private suspend fun work(q: QueuedJob) {
+        try {
+            val d = processor.process(q.job)
+            val picture = reduced(d.photo)
+            if (q.develop != null) develop(q, picture)
+            publish(d, q.job.shot, picture)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Storage, GPU or codec: one photo is lost, the queue goes on
+            failed(q, e)
+        } catch (e: OutOfMemoryError) {
+            failed(q, IOException("Not enough memory for this photo", e))
+        } finally {
+            gate.jobDone(q.job.size)
+            if (gate.pending == 0) PhotoQueueService.stop()
+        }
+    }
+
+    private fun failed(q: QueuedJob, e: Exception) {
+        Log.e(TAG, "a photo was lost", e)
+        toast(e.message ?: "The photo could not be processed")
+        if (q.develop == developToken) _fx.update { it.copy(developPhase = 0, frozenFrame = null) }
+    }
+
+    /** Film Develop: the frozen frame turns into the finished photo, unless another photo was started. */
+    private suspend fun develop(q: QueuedJob, picture: Bitmap) {
+        fun valid() = q.develop == developToken && gate.pending <= 1
+        suspend fun phase(n: Int, ms: Long, frame: Bitmap? = null) {
+            if (!valid()) return
+            _fx.update { it.copy(developPhase = n, frozenFrame = frame ?: it.frozenFrame) }
+            delay(ms)
+        }
+        if (valid()) delay(max(0, 650 - (SystemClock.elapsedRealtime() - q.pressed)))
+        phase(2, 140)
+        phase(3, 720, picture)
+        phase(4, 220)
+        if (q.develop == developToken) _fx.update { it.copy(developPhase = 0, frozenFrame = null) }
+    }
+
+    private suspend fun publish(d: Developed, s: Shot, picture: Bitmap? = null) {
+        val small = picture ?: withContext(Dispatchers.Default) { reduced(d.photo) }
+        // The library already has the ungraded picture; a second one in memory would cost 50 MB
+        _last.value = LastPhoto(small, d.master.takeIf { !settings.saveToAuriLibrary.value }, s.params, d.exif)
+        d.note?.let(::toast)
+        if (s.mode != CaptureMode.NORMAL && s.mode != CaptureMode.FAST) feedback.haptic(if (s.mode == CaptureMode.NIGHT) Haptic.HEAVY else Haptic.MEDIUM)
+    }
+
+    private fun reduced(b: Bitmap): Bitmap {
+        val k = 1600.0 / max(b.width, b.height)
+        return if (k >= 1) b else Bitmap.createScaledBitmap(b, max(1, (b.width * k).roundToInt()), max(1, (b.height * k).roundToInt()), true)
+    }
+
+    /** The current viewfinder frame without the look. */
+    internal suspend fun snapshotForTest(): Bitmap? = live.snapshot()
+    internal val framesDrawnForTest: Long get() = live.framesDrawn
+
+    // --- reports
+
+    /** One screen of text for support questions. */
+    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings)
+
+    /** Everything the cameras say about themselves, to copy. Without personal data. */
+    fun cameraReport(): String = HardwareReport.cameras(manager)
+
+    private companion object {
+        const val TAG = "AuriCamera"
+        const val VIEW = 1440
+        const val FRONT_ZOOM = 10.0
+        val MACRO_ZOOM = 0.5..3.0
+        const val IN_FLIGHT = 4
+        const val READY_LIMIT = 3_000L
+        const val SHOTS_LIMIT = 3_000L
+        const val SHOT_LIMIT = 6_000L
+        const val FLASH_LIMIT = 1_500L
+        val LOCKED_AF = setOf(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)
+        val METERED_AE = setOf(CaptureResult.CONTROL_AE_STATE_CONVERGED, CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED, CaptureResult.CONTROL_AE_STATE_LOCKED)
+    }
+}
