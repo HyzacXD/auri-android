@@ -32,7 +32,7 @@ object LeicaLowLightPolicy {
     }
 
     /**
-     * Exact `LowLightPolicy.dark(iso, postRawBoost, expNs)` from classes11.dex:
+     * Exact `LowLightPolicy.dark(iso, postRawBoost, expNs)` from the base camera app:
      * `iso * max(100, boost) >= 80_000 || expNs >= 20_000_000`.
      */
     fun isDarkScene(iso: Float, expSec: Double, postRawBoost: Float = 100.0f): Boolean {
@@ -43,7 +43,7 @@ object LeicaLowLightPolicy {
     }
 
     /**
-     * Exact `LowLightPolicy.exposureLimit(zoom)` from classes11.dex:
+     * Exact `LowLightPolicy.exposureLimit(zoom)` from the base camera app:
      * telephoto `>= 5x` -> 1/60s, wide `< 5x` -> 1/30s.
      */
     fun shortBracketExposureLimitSec(zoom: Float): Double {
@@ -52,7 +52,7 @@ object LeicaLowLightPolicy {
     }
 
     /**
-     * Exact `RawBurstPolicy.frames(iso, expNs, flashFired)` from classes11.dex:
+     * Exact `RawBurstPolicy.frames(iso, expNs, flashFired)` from the base camera app:
      * longer exposure or higher ISO selects more burst frames, up to 5.
      */
     fun rawBurstFrameCount(iso: Float, expSec: Double, flashFired: Boolean): Int {

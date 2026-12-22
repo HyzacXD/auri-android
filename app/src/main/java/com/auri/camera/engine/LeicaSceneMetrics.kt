@@ -33,8 +33,8 @@ data class StripRegion(
 }
 
 /**
- * Scene statistics and verbatim FilmTone / LeicaDaylight scalar formulas from `LeicaApkEngine.swift`
- * (ported from `leica.apk` `classes11.dex` and `classes13.dex`).
+ * Scene statistics and verbatim FilmTone / LeicaDaylight scalar formulas from the iOS look engine
+ * (ported from the base camera app).
  */
 data class LeicaSceneMetrics(
     val p10: Float = 0.08f,
@@ -51,7 +51,7 @@ data class LeicaSceneMetrics(
     val exposureSec: Double = 1.0 / 120.0,
     val dynamicRange: Float = 30.0f
 ) {
-    /** Exact LeicaDaylight.finish HDR gainmap ratioMax (`classes13.dex`). */
+    /** Exact LeicaDaylight.finish HDR gainmap ratioMax. */
     val hdrGainmapRatioMax: Float
         get() = if (isIndoor) 1.0f else 1.06f
 
@@ -64,26 +64,26 @@ data class LeicaSceneMetrics(
             return t * t * (3.0f - 2.0f * t)
         }
 
-        /** Exact `FilmTone.denoise(iso)` from `classes11.dex`. */
+        /** Exact `FilmTone.denoise(iso)` from the base camera app. */
         fun filmDenoise(iso: Float): Float {
             if (!iso.isFinite() || iso <= 0.0f) return 0.0f
             return smoothstep(400.0f, 2400.0f, iso)
         }
 
-        /** Exact `FilmTone.detailStrength(hist, iso)` from `classes11.dex`. */
+        /** Exact `FilmTone.detailStrength(hist, iso)` from the base camera app. */
         fun filmDetailStrength(p50: Float, iso: Float): Float {
             val sIso = if (iso.isFinite() && iso > 0.0f) smoothstep(400.0f, 1600.0f, iso) else 0.40f
             return (1.0f - sIso) * 0.12f * smoothstep(0.08f, 0.35f, p50)
         }
 
-        /** Exact `FilmTone.gamma(hist, iso)` from `classes11.dex`. */
+        /** Exact `FilmTone.gamma(hist, iso)` from the base camera app. */
         fun filmGamma(p50: Float, iso: Float): Float {
             val darkF = 1.0f - smoothstep(0.18f, 0.55f, p50)
             val isoF = if (iso.isFinite() && iso > 0.0f) smoothstep(200.0f, 1600.0f, iso) else 0.0f
             return 1.08f + darkF * (0.14f - 0.07f * isoF)
         }
 
-        /** Exact `FilmTone.whitePoint(hist)` from `classes11.dex`. */
+        /** Exact `FilmTone.whitePoint(hist)` from the base camera app. */
         fun filmWhitePoint(p10: Float, p998: Float): Float {
             if (p998 >= 0.82f && p998 < 0.98f && (p998 - p10) >= 0.25f) {
                 return max(0.90f, p998 + 0.015f)
@@ -92,7 +92,7 @@ data class LeicaSceneMetrics(
         }
 
         /**
-         * Exact `LeicaDaylight.isDaylight(iso, expNs)` from `classes13.dex`:
+         * Exact `LeicaDaylight.isDaylight(iso, expNs)` from the base camera app:
          * `iso in 1..64 && expNs in 1..12_000_000` (12 ms).
          */
         fun daylightFlag(iso: Float, exposureSec: Double): Boolean {
@@ -101,7 +101,7 @@ data class LeicaSceneMetrics(
         }
 
         /**
-         * Exact `LeicaDaylight.isIndoor(iso, expNs)` from `classes13.dex`:
+         * Exact `LeicaDaylight.isIndoor(iso, expNs)` from the base camera app:
          * `iso >= 160 || expNs >= 12_000_000`.
          */
         fun indoorFlag(iso: Float, exposureSec: Double): Boolean {
@@ -130,7 +130,7 @@ data class LeicaSceneMetrics(
         /**
          * Pure-CPU histogram + neutral CCT + exposure lux scene analyzer operating on packed RGBA
          * float samples (`pixelCount * 4` floats; clamped to `[0, 1]` and rounded to 8 bits to
-         * match iOS `LeicaApkEngine.analyzeScene` RGBA8 readback).
+         * match iOS `LookEngine.analyzeScene` RGBA8 readback).
          */
         fun analyzeRgbaFloats(
             rgba: FloatArray,

@@ -21,6 +21,7 @@ uniform float uCatEye;
 uniform float uAspect;      // width / height
 
 const float PI = 3.14159265;
+const float DENSE = 4.0;
 
 // Shape of one highlight at p (unit disc), clipped by the lens barrel away from the optical centre
 float sprite(vec2 p, vec2 field, float soft) {
@@ -37,6 +38,28 @@ float sprite(vec2 p, vec2 field, float soft) {
 vec4 nearest(highp sampler2D t, vec2 uv) {
     ivec2 n = textureSize(t, 0);
     return texelFetch(t, min(ivec2(uv * vec2(n)), n - 1), 0);
+}
+
+// Whether anything within r pixels has a blur of its own that is smaller than r
+bool slightBlurNear(vec2 uv, float r, vec2 px) {
+    for (int j = -2; j <= 2; ++j) {
+        for (int i = -2; i <= 2; ++i) {
+            float c = abs(nearest(uL1, clamp(uv + vec2(float(i), float(j)) * 0.5 * r * px, vec2(0.0), vec2(1.0))).w);
+            if (c > 0.5 && c < r) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Which part of a tap with blur radius rq the wide and the close round take
+float share(float rq, float coarse, bool fine) {
+    if (coarse <= 0.0) {
+        return 1.0;
+    }
+    float wide = smoothstep(coarse, coarse * 2.0, rq);
+    return fine ? 1.0 - wide : wide;
 }
 
 void main() {
@@ -57,54 +80,77 @@ void main() {
     }
     R = R + 0.5;
 
-    // Do not waste taps on tiny radii
-    float n = clamp(R * R * 3.2, 24.0, uTaps);
-    int count = int(n);
-    float spacing = R * sqrt(PI / n);
-    float lod = log2(max(spacing, 1.0));
-    float tapArea = PI * R * R / n;
-
     vec2 toIso = vec2(uAspect, 1.0) * (2.0 / length(vec2(uAspect, 1.0)));
-    vec3 backSum = vec3(0.0);
-    float backW = 0.0;
-    vec3 foreSum = vec3(0.0);
-    float foreW = 0.0;
     float pIsFore = smoothstep(0.75, 2.0, -cp);
+    vec3 backSum;
+    float backW;
+    vec3 foreSum;
+    float foreW;
+    bool mixedBlur = false;
 
-    for (int i = 0; i < count; ++i) {
-        float rad = R * sqrt((float(i) + 0.5) / n);
-        // Golden angle; the turn is reduced first because sin and cos lose precision for large angles on phones
-        float ang = 6.28318531 * fract(float(i) * 0.38196601);
-        vec2 o = vec2(cos(ang), sin(ang)) * rad;
-        vec2 uv = (pos + o) / size;
-        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
-            continue;
-        }
-        vec4 s = lod < 0.5 ? nearest(uL0, uv) : (lod < 1.5 ? nearest(uL1, uv) : nearest(uL2, uv));
-        float cq = s.w;
-        float isFore = smoothstep(0.75, 2.0, -cq);
-        vec2 field = (uv - 0.5) * toIso;
+    // Where something with less blur lies before something with more, only a few taps catch its outermost light, and its
+    // outline would come out in steps. Those pixels are done again with more taps; the viewfinder has no time for it.
+    for (int dense = 0; dense < 2; ++dense) {
+        // Do not waste taps on tiny radii
+        float n = clamp(R * R * 3.2, 24.0, dense == 0 ? uTaps : uTaps * DENSE);
+        float spacing = R * sqrt(PI / n);
+        float lod = log2(max(spacing, 1.0));
 
-        if (isFore > 0.0) {
-            float rq = max(-cq, 1.0);
-            float m = sprite(-o / rq, field, 1.0 / rq);
-            float w = isFore * m * tapArea / (PI * rq * rq * uMaskMean);
-            foreSum += s.rgb * w;
-            foreW += w;
-        }
-        if (isFore < 1.0) {
-            // Things behind p may only blur as far as p itself does, so backgrounds never leak onto a sharp subject
-            float rq = max(cq, 0.0);
-            rq = cq > cp ? min(rq, max(cp, 0.0)) : rq;
-            float w = 0.0;
-            if (rq > 0.6) {
-                w = sprite(-o / rq, field, 1.0 / rq) * tapArea / (PI * rq * rq);
+        backSum = vec3(0.0);
+        backW = 0.0;
+        foreSum = vec3(0.0);
+        foreW = 0.0;
+
+        // Something with a small blur falls between taps this far apart and would come out in blocks, most visibly the outline
+        // of a sheet that is almost sharp before a room that is not. It gets a second round of close taps from the full layer.
+        float coarse = spacing > 1.0 && slightBlurNear(pos / size, spacing * 3.0, 1.0 / size) ? spacing * 1.5 : 0.0;
+        for (int turn = 0; turn < (coarse > 0.0 ? 2 : 1); ++turn) {
+            bool fine = turn == 1;
+            float reach = fine ? min(R, coarse * 2.0 + 0.5) : R;
+            float taps = fine ? min(256.0, uTaps * 0.5) : n;
+            float area = PI * reach * reach / taps;
+            for (int i = 0; i < int(taps); ++i) {
+                float rad = reach * sqrt((float(i) + 0.5) / taps);
+                // Golden angle; the turn is reduced first because sin and cos lose precision for large angles on phones
+                float ang = 6.28318531 * fract(float(i) * 0.38196601);
+                vec2 o = vec2(cos(ang), sin(ang)) * rad;
+                vec2 uv = (pos + o) / size;
+                if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+                    continue;
+                }
+                vec4 s = fine || lod < 0.5 ? nearest(uL0, uv) : (lod < 1.5 ? nearest(uL1, uv) : nearest(uL2, uv));
+                float cq = s.w;
+                float isFore = smoothstep(0.75, 2.0, -cq);
+                vec2 field = (uv - 0.5) * toIso;
+
+                if (isFore > 0.0) {
+                    float rq = max(-cq, 1.0);
+                    float m = sprite(-o / rq, field, 1.0 / rq);
+                    float w = isFore * m * area / (PI * rq * rq * uMaskMean) * share(rq, coarse, fine);
+                    foreSum += s.rgb * w;
+                    foreW += w;
+                }
+                if (isFore < 1.0) {
+                    // Things behind p may only blur as far as p itself does, so backgrounds never leak onto a sharp subject
+                    mixedBlur = mixedBlur || (cq > 0.5 && cq < cp * 0.8);
+                    float rq = max(cq, 0.0);
+                    rq = cq > cp ? min(rq, max(cp, 0.0)) : rq;
+                    float w = 0.0;
+                    if (rq > 0.6) {
+                        w = sprite(-o / rq, field, 1.0 / rq) * area / (PI * rq * rq) * share(rq, coarse, fine);
+                    }
+                    // Behind a blurred foreground the true background is hidden: fill it from whatever is visible nearby
+                    if (!fine) {
+                        w = max(w, pIsFore * 0.02);
+                    }
+                    w *= 1.0 - isFore;
+                    backSum += s.rgb * w;
+                    backW += w;
+                }
             }
-            // Behind a blurred foreground the true background is hidden: fill it from whatever is visible nearby
-            w = max(w, pIsFore * 0.02);
-            w *= 1.0 - isFore;
-            backSum += s.rgb * w;
-            backW += w;
+        }
+        if (!mixedBlur || uTaps < 200.0 || spacing <= 1.0) {
+            break;
         }
     }
 

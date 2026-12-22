@@ -347,7 +347,7 @@ class CameraEngineInstrumentedTest {
     @Test
     fun anotherAppTakesTheCamera() {
         val manager = context.getSystemService(CameraManager::class.java)
-        val id = Regex("id (\\w+)").findAll(engine.hardwareReport()).last().groupValues[1]
+        val id = checkNotNull(Regex("Sensor: id (\\w+)").find(engine.hardwareReport())).groupValues[1]
         val taken = CompletableDeferred<CameraDevice>()
         // The same user opening it again counts as another client and pushes the first one out
         manager.openCamera(id, context.mainExecutor, object : CameraDevice.StateCallback() {

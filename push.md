@@ -7,11 +7,11 @@ The major steps for every release, in order. Run everything from the repository 
 | | Alpha | Beta or full release |
 | :-- | :-- | :-- |
 | For | trying one thing out | everybody |
-| Version name | `1.0.0-beta2-alpha3` | `1.0.0-beta2` |
-| Who is told | only people already on an alpha | everybody |
+| Version name | `1.0.0-beta2-alpha3` | `1.1.0-beta1`, `1.1.0` |
+| Who is told | those on the Dev channel | a beta: those on Dev; a full release: everybody |
 | Tests | those for what changed | the whole suite |
 
-The word `alpha` in the version name and the tag decides who gets the message, so spell it exactly like that.
+The tag decides who gets the message. Only plain numbers without `--prerelease` (`v1.0.0`, `v1.1`) reach the Main channel, the default. Anything else, such as `v1.1.0-beta1`, goes to Dev.
 
 ## 2. Get the code ready
 

@@ -43,7 +43,7 @@ import kotlin.math.sqrt
 @RunWith(AndroidJUnit4::class)
 class LeicaShadersInstrumentedTest {
 
-    private lateinit var apkEngine: LeicaApkEngine
+    private lateinit var apkEngine: LookEngine
     private lateinit var shadingEngine: LeicaParamsShadingEngine
     private lateinit var syntheticRgba: FloatArray
 
@@ -56,7 +56,7 @@ class LeicaShadersInstrumentedTest {
         GpuContext.init(ctx)
         shadingEngine = LeicaParamsShadingEngine(ctx.assets)
         val dummyInf = OrtInferenceEngine(MemoryModelResolver())
-        apkEngine = LeicaApkEngine(ctx.assets, dummyInf, shadingEngine)
+        apkEngine = LookEngine(ctx.assets, dummyInf, shadingEngine)
         syntheticRgba = buildSyntheticTestImage(imgW, imgH)
     }
 
@@ -196,7 +196,7 @@ class LeicaShadersInstrumentedTest {
 
         // Strip vs whole-image equivalence with halo = FILM_INPUT_HALO (4) on high-ISO 9x9 denoise
         val stripMetrics = LeicaSceneMetrics(p10 = 0.05f, p50 = 0.30f, p998 = 0.93f, estimatedCCT = 4800f, wbGainR = 1.03f, wbGainB = 0.97f)
-        verifyStripEquivalence("FilmInput/strips_halo4", haloRows = LeicaApkEngine.FILM_INPUT_HALO) { gpu, img, strip ->
+        verifyStripEquivalence("FilmInput/strips_halo4", haloRows = LookEngine.FILM_INPUT_HALO) { gpu, img, strip ->
             apkEngine.applyFilmInput(gpu, img, stripMetrics, iso = 1800f, mono = false, strip = strip)
         }
         assertEquals(startInUse, GpuContext.stills.run { poolInUseBytes })

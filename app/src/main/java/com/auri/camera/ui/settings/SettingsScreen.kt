@@ -70,6 +70,7 @@ import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
 import com.auri.camera.ui.lab.LabViewModel
 import com.auri.camera.update.Release
+import com.auri.camera.update.UpdateChannel
 import com.auri.camera.update.openRelease
 import com.auri.camera.BuildConfig
 import kotlinx.coroutines.flow.StateFlow
@@ -168,6 +169,10 @@ fun SettingsScreen(
                     "Check for Updates", settings.checkForUpdates, settings::setCheckForUpdates,
                     detail = "Looks on GitHub for a newer version when Auri opens. Sends nothing about you or your photos."
                 )
+                Choice("Update Channel", settings.updateChannel, UpdateChannel.entries, { it.label }) {
+                    settings.setUpdateChannel(it)
+                    onCheckNow()
+                }
                 Line(Modifier.tap(onClick = onCheckNow)) {
                     Text("Check Now", Modifier.weight(1f), XPanTheme.orange, 14.sp)
                     if (updateStatus != null) Text(updateStatus, color = white(0.6f), fontSize = 13.sp)

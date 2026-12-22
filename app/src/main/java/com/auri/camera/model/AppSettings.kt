@@ -1,5 +1,6 @@
 package com.auri.camera.model
 
+import com.auri.camera.update.UpdateChannel
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,9 @@ class AppSettings(
 
     private val _checkForUpdates: MutableStateFlow<Boolean>
     val checkForUpdates: StateFlow<Boolean> get() = _checkForUpdates.asStateFlow()
+
+    private val _updateChannel: MutableStateFlow<UpdateChannel>
+    val updateChannel: StateFlow<UpdateChannel> get() = _updateChannel.asStateFlow()
 
     /** Whether the user was told that Auri goes online for updates; nothing is asked before. */
     private val _updateNoticeSeen: MutableStateFlow<Boolean>
@@ -210,6 +214,7 @@ class AppSettings(
         // Whoever saw the old intro is not sent through the tour
         _hasCompletedTour = MutableStateFlow(prefs.getBoolean(KEY_TOUR_DONE, prefs.getBoolean(KEY_INTRO_DONE, false)))
         _checkForUpdates = MutableStateFlow(prefs.getBoolean(KEY_CHECK_UPDATES, true))
+        _updateChannel = MutableStateFlow(UpdateChannel.entries.firstOrNull { it.name == prefs.getString(KEY_UPDATE_CHANNEL, null) } ?: UpdateChannel.MAIN)
         _updateNoticeSeen = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_NOTICE, false))
         _useNpu = MutableStateFlow(prefs.getBoolean(KEY_USE_NPU, true))
         _nightAiDenoise = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_AI_DENOISE, true))
@@ -333,6 +338,11 @@ fun setHasCompletedTour(value: Boolean) {
     fun setCheckForUpdates(value: Boolean) {
         _checkForUpdates.value = value
         prefs.edit().putBoolean(KEY_CHECK_UPDATES, value).apply()
+    }
+
+    fun setUpdateChannel(value: UpdateChannel) {
+        _updateChannel.value = value
+        prefs.edit().putString(KEY_UPDATE_CHANNEL, value.name).apply()
     }
 
     fun setUpdateNoticeSeen(value: Boolean) {
@@ -487,6 +497,7 @@ fun setHasCompletedTour(value: Boolean) {
         const val KEY_INTRO_DONE = "intro_done"
         const val KEY_TOUR_DONE = "tour_done"
         const val KEY_CHECK_UPDATES = "check_updates"
+        const val KEY_UPDATE_CHANNEL = "update_channel"
         const val KEY_UPDATE_NOTICE = "update_notice"
         const val KEY_UPDATE_TOLD = "update_told"
         const val KEY_UPDATE_TOLD_AT = "update_told_at"

@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of quality80_chroma_lowlight (LeicaReferenceAndTone.swift / classes32.dex):
+// Verbatim port of quality80_chroma_lowlight (LeicaReferenceAndTone.swift):
 // ChromaPass (Co/Cg) + Y-gated LowLightPass edge-preserving 5x5 bilateral denoise.
 // Halo: 2 rows for strip processing.
 precision highp float;

@@ -8,6 +8,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Build
+import android.os.SystemClock
 import com.auri.camera.model.LightMode
 import com.auri.camera.CrashReport
 import com.auri.camera.MainActivity
@@ -251,8 +252,13 @@ class CameraScreenInstrumentedTest {
         hand.drag(-120 * density, 0f)
         waitFor { vm.dialOpen && vm.engine.zoom.value.zoom > before * 1.5 }
         shot("camera_dial")
+        // Found while the finger still holds the dial open: 3.5 s later it closes by itself
+        val close = hand.at(hand.bounds("Close zoom dial"), 0.5f, 0.5f)
         hand.up()
-        hand.tap("Close zoom dial")
+        val lifted = SystemClock.uptimeMillis()
+        hand.tap(close.first, close.second)
+        waitFor { !vm.dialOpen }
+        assertTrue("closed by the button, not by the timer", SystemClock.uptimeMillis() - lifted < 3_000)
         hand.tap("Switch to the back camera")
         waitFor { vm.engine.status.value.let { !it.isFront && it.isRunning } }
     }

@@ -70,7 +70,7 @@ class M9GridTextures(
  * Neural `m9_distill` runner backed by the shared [InferenceEngine] (ONNX Runtime CPU).
  *
  * Uses the derived `m9_distill_lowres.onnx` graph (`lowres` input only -> `/head_grid/Conv_output_0`
- * and `/dec/dec.6/Conv_output_0`), reproducing iOS `LeicaApkEngine.swift` pre/post-processing
+ * and `/dec/dec.6/Conv_output_0`), reproducing the iOS look engine pre/post-processing
  * verbatim:
  * 1. Aspect-preserving 16-aligned `lowres` fit (`[64, 256]`).
  * 2. Encoded sRGB `[0, 1]` NCHW float32 tensor (row 0 = top, RGB).
@@ -419,7 +419,7 @@ class M9Distill(
         const val DEFAULT_PREVIEW_REFRESH_MS: Long = 220L
 
         /**
-         * Exact aspect-preserving `M9Distill.fit()` dimension calculator from `LeicaApkEngine.swift`:
+         * Exact aspect-preserving `M9Distill.fit()` dimension calculator from the iOS look engine:
          * long edge 256, both edges 16-aligned and clamped to `[64, 256]`.
          */
         fun fitLowresShape(width: Int, height: Int): M9ShapeKey {
@@ -525,7 +525,7 @@ class M9Distill(
 
         /**
          * Post-processes raw `m9_distill_lowres` outputs into packed RGBA32F arrays matching
-         * iOS `LeicaApkEngine.swift:285-288, 809-838`:
+         * the iOS look engine:
          * - Stage-1 resize of `gridLow` (`[1, 12, lowH/16, lowW/16]` -> `[1, 12, lowH/4, lowW/4]`).
          * - Residual clipped to `[-16, 16]` at `[lowH/4, lowW/4]` before GPU upsampling.
          * - Channel packing: `a0=(0,1,2,9)`, `a1=(3,4,5,10)`, `a2=(6,7,8,11)`, `res=(r0,r1,r2,0)`.

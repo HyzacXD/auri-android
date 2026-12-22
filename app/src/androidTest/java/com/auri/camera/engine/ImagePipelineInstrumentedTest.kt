@@ -103,7 +103,7 @@ class ImagePipelineInstrumentedTest {
         val src = scene(4096, 700, dark)
         // Each picture takes the next grain seed, so both sides start from the same one
         val stills = GpuContext.stills
-        val engine = LeicaApkEngine.shared
+        val engine = LookEngine.shared
         while (engine.nextMadridFrameNumber() != 41f) Unit
         val whole = grade(src, p, iso)
         while (engine.nextMadridFrameNumber() != 41f) Unit
@@ -185,14 +185,14 @@ class ImagePipelineInstrumentedTest {
         assertEquals(oneStop(30).toFloat(), Color.blue(out).toFloat(), 1f)
     }
 
-    /** Rebuilds the full-resolution Authentic look from engine calls in the order of `applyAuthenticLeicaApkLook`. */
+    /** Rebuilds the full-resolution Authentic look from engine calls in the order of `applyAuthenticLook`. */
     @Test
     fun authenticStyleRunsTheIosStages() {
         val src = scene(400, 300)
         val got = grade(src, RenderParams(leicaStyle = LeicaGlobalStyle.AUTHENTIC))
-        while (LeicaApkEngine.shared.nextMadridFrameNumber() != 0f) Unit
+        while (LookEngine.shared.nextMadridFrameNumber() != 0f) Unit
         val expected = GpuContext.stills.run {
-            val leica = LeicaApkEngine.shared
+            val leica = LookEngine.shared
             val s = 0.90
             val img = upload(src)
             val m = leica.analyzeScene(this, img, 100f, 1.0 / 120, 1.8)
@@ -221,19 +221,19 @@ class ImagePipelineInstrumentedTest {
 
     @Test
     fun adaptiveReferenceToneIsConnectedToTheNeuralLook() {
-        val hook = LeicaApkEngine.shared.adaptiveReferenceToneHook!!
+        val hook = LookEngine.shared.adaptiveReferenceToneHook!!
         val strengths = ArrayList<Double>()
-        LeicaApkEngine.shared.adaptiveReferenceToneHook = { g, i, m, s -> strengths += s; hook(g, i, m, s) }
+        LookEngine.shared.adaptiveReferenceToneHook = { g, i, m, s -> strengths += s; hook(g, i, m, s) }
         try {
             val src = scene(320, 240)
             val with = grade(src, RenderParams(filterKey = "leica_m9_neural"))
             grade(src, RenderParams(filterKey = "leica_m9_vibrant"))
             assertEquals(listOf(0.55, 0.42), strengths)
-            LeicaApkEngine.shared.adaptiveReferenceToneHook = null
+            LookEngine.shared.adaptiveReferenceToneHook = null
             val without = grade(src, RenderParams(filterKey = "leica_m9_neural"))
             assertTrue("reference tone changes nothing", maxDiff(with, without) > 3)
         } finally {
-            LeicaApkEngine.shared.adaptiveReferenceToneHook = hook
+            LookEngine.shared.adaptiveReferenceToneHook = hook
         }
     }
 

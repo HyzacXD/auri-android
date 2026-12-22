@@ -23,7 +23,8 @@ import kotlin.random.Random
 /** Draws the [LensFrame]s it is shown. */
 internal class LensView(context: Context) : GLSurfaceView(context) {
     private val renderer = LensRenderer(Typeface.Builder(context.assets, FONT).setFontVariationSettings("'wght' 300").build(),
-        Typeface.Builder(context.assets, FONT).setFontVariationSettings("'wght' 500").build())
+        Typeface.Builder(context.assets, FONT).setFontVariationSettings("'wght' 500").build(),
+        Typeface.Builder(context.assets, NAME_FONT).setFontVariationSettings("'wght' 700").build())
 
     /** Counts drawn pictures. */
     val drawn get() = renderer.drawn
@@ -50,11 +51,12 @@ internal class LensView(context: Context) : GLSurfaceView(context) {
 
     companion object {
         const val FONT = "fonts/outfit.ttf"
+        const val NAME_FONT = "fonts/comfortaa.ttf"
         private const val MAX_WIDTH = 1080
     }
 }
 
-private class LensRenderer(private val light: Typeface, private val medium: Typeface) : GLSurfaceView.Renderer {
+private class LensRenderer(private val light: Typeface, private val medium: Typeface, private val round: Typeface) : GLSurfaceView.Renderer {
     @Volatile
     var frame = LensFrame(0f, 0f, -1f, 0f, 0f)
     @Volatile
@@ -225,11 +227,18 @@ private class LensRenderer(private val light: Typeface, private val medium: Type
         drawText(text, x, y - box.exactCenterY(), p)
     }
 
+    /** For the name: a little heavier than the font's boldest. */
+    private fun namePaint(ink: Int) = paint(round, 270f, ink).apply {
+        style = Paint.Style.FILL_AND_STROKE
+        strokeWidth = 16f
+        strokeJoin = Paint.Join.ROUND
+    }
+
     private fun nameWithGlow(): Bitmap {
         val b = Bitmap.createBitmap(W * 3 / 2, H * 3 / 2, Bitmap.Config.ARGB_8888)
         Canvas(b).apply {
             scale(1.5f, 1.5f)
-            word(NAME, W / 2f, H / 2f, paint(light, 300f, 0xFFFFF1E2.toInt()).apply { setShadowLayer(26f, 0f, 0f, 0x90FF8A4A.toInt()) })
+            word(NAME, W / 2f, H / 2f, namePaint(0xFFFFF1E2.toInt()).apply { setShadowLayer(26f, 0f, 0f, 0x90FF8A4A.toInt()) })
         }
         return b
     }
@@ -237,7 +246,7 @@ private class LensRenderer(private val light: Typeface, private val medium: Type
     /** Eight numbers each: place, chance, whether it belongs to the name; colour, chance. */
     private fun lampData(): FloatArray {
         val b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
-        Canvas(b).word(NAME, W / 2f, H / 2f, paint(light, 300f, -1))
+        Canvas(b).word(NAME, W / 2f, H / 2f, namePaint(-1))
         val ink = IntArray(W * H).also { b.getPixels(it, 0, W, 0, 0, W, H) }
         b.recycle()
         val rnd = Random(7)
@@ -285,7 +294,7 @@ private class LensRenderer(private val light: Typeface, private val medium: Type
 
     private companion object {
         const val TAG = "AuriIntro"
-        const val NAME = "Auri"
+        const val NAME = "auri"
         const val W = 900
         const val H = 360
         val COLORS = arrayOf(

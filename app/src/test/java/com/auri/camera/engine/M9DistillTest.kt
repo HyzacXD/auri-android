@@ -157,7 +157,7 @@ class M9DistillTest {
             sha256Hex(raw)
         )
 
-        val cube = LeicaApkEngine.parseB43ToneCube(raw)
+        val cube = LookEngine.parseB43ToneCube(raw)
         assertNotNull(cube)
         cube!!
         assertEquals(17, cube.dimension)

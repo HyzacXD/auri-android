@@ -41,7 +41,7 @@ internal interface GradeStats {
 internal enum class GlowKind { HALATION, BLOOM }
 
 internal class GradeEngines(
-    val leica: LeicaApkEngine,
+    val leica: LookEngine,
     val quality: LeicaQuality80Engine,
     val nativeLight: NativeLightEngine,
     val personMask: PersonMask

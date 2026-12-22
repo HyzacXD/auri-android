@@ -79,7 +79,7 @@ class LeicaQuality80Engine {
     }
 
     /**
-     * Exact `LeicaDynamicRange.apply` tonal refinement (`classes11.dex`):
+     * Exact `LeicaDynamicRange.apply` tonal refinement:
      * shadow fill around `yH = 0.14` + highlight recovery above `0.65`, luma-preserving.
      *
      * Leaves [graded] and [reference] untouched and returns a newly owned [GpuImage].
@@ -109,7 +109,7 @@ class LeicaQuality80Engine {
     }
 
     /**
-     * Exact `PaletteValues.pixel` (`classes25.dex`):
+     * Exact `PaletteValues.pixel`:
      * `Y = 0.213R + 0.715G + 0.072B`, saturation, contrast about 128, temp/tint shifts,
      * radial vignette, and deterministic hash grain.
      *
@@ -339,7 +339,7 @@ class LeicaQuality80Engine {
         const val CHROMA_LOWLIGHT_HALO = 2
         const val SPATIAL_DETAIL_HALO = 1
 
-        /** Exact `Lm9Stats` bucket calibration gains from classes24.dex payloads [0..5]. */
+        /** Exact `Lm9Stats` bucket calibration gains from the base camera app's payloads [0..5]. */
         val lm9BucketGains: Map<String, FloatArray> = mapOf(
             "plainA" to floatArrayOf(0.919f, 0.953f, 0.959f),
             "plainB" to floatArrayOf(0.700f, 0.740f, 0.700f),

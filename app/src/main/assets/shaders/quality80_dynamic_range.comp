@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of leica_dynamic_range_polish (LeicaDynamicRange.apply in classes11.dex):
+// Verbatim port of leica_dynamic_range_polish (LeicaDynamicRange.apply):
 // Luma-preserving shadow fill around yH=0.14 + highlight recovery above 0.65.
 // When |refSize - outSize| > 1 in either dimension, stretches uRef to outSize with
 // clamped bilinear interpolation (matching iOS LeicaReferenceAndTone.swift:1470).

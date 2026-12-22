@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of leica.apk FilmInput (classes11.dex) with iOS safety guards and
+// Verbatim port of the base camera app's FilmInput with iOS safety guards and
 // restored original tile/strip coordinates for >16 MP horizontal strip rendering (halo = 4).
 precision highp float;
 precision highp int;

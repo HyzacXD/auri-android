@@ -299,7 +299,7 @@ private object LongExposureModeSerializer : IntEnumSerializer<LongExposureMode>(
 )
 
 /**
- * Complete leica.apk Ambilight / Long Exposure sub-modes (AmbilightEngine modes 0..5 + `ambilight_parameter.xml`).
+ * Complete Ambilight / Long Exposure sub-modes (AmbilightEngine modes 0..5 + `ambilight_parameter.xml`).
  */
 @Serializable(with = LongExposureModeSerializer::class)
 enum class LongExposureMode(
@@ -346,7 +346,7 @@ enum class SceneTier(val rawValue: Int, val label: String) {
     }
 }
 
-// MARK: - Complete Frame / Watermark Styles (24 styles: XPan-Mode + leica.apk)
+// MARK: - Complete Frame / Watermark Styles (24 styles: XPan-Mode + the base camera app)
 
 private object FrameStyleSerializer : IntEnumSerializer<FrameStyle>(
     "FrameStyle",

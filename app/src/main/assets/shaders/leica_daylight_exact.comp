@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of LeicaDaylight.apply per-pixel ramps (classes13.dex) plus iOS vibranceBoost
+// Verbatim port of LeicaDaylight.apply per-pixel ramps plus iOS vibranceBoost
 // and full-image strip coordinates for radial edge micro-density.
 precision highp float;
 precision highp int;

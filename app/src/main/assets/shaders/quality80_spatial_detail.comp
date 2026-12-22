@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of quality80_spatial_detail (SpatialPass.detail in classes32.dex):
+// Verbatim port of quality80_spatial_detail (SpatialPass.detail):
 // Edge-tiered noise-gated 3x3 unsharp micro-detail recovery.
 // Halo: 1 row for strip processing.
 precision highp float;

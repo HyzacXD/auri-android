@@ -176,6 +176,48 @@ class ApertureEngineInstrumentedTest {
         assertTrue("frayed to $dim", dim > .86f)
     }
 
+    /** A sheet a little out of focus before a far, dark room: its outline must stay a straight line, not break into steps. */
+    @Test
+    fun slightlyBlurredEdgesStaySmooth() = straightOutline(.12f)
+
+    @Test
+    fun blurredEdgesStaySmooth() = straightOutline(.2f)
+
+    /** The sheet's outline is [behind] further away than the focus. */
+    private fun straightOutline(behind: Float) {
+        val wide = 3200
+        val high = 640
+        fun line(y: Float) = 1700 + .6f * y
+        val sheet = object : DepthModel {
+            override fun warmUp() = Unit
+            override fun predict(argb: IntArray, width: Int, height: Int) = ApertureDepthMap(width, height, FloatArray(width * height) {
+                val x = (it % width + .5f) / width * wide
+                val y = (it / width + .5f) / height * high
+                val inside = ((line(y) - x) * width / wide + .5f).coerceIn(0f, 1f)
+                // In focus on the left, a little behind that at the outline; a strip at the top gives the full range
+                if (it / width < 10) 1f else inside * (.8f - behind * (x - 500) / 500).coerceIn(.8f - behind, .8f)
+            })
+        }
+        val e = engine(ApertureDepthEstimator(sheet, { _, _, _ -> null }, { _, _ -> null }, { clock }, direct))
+        val picture = Img(wide, high).each { x, y, o -> for (c in 0..2) o[c] = if (x + .5f < line(y + .5f)) .85 else .05 }
+        val out = gpu.run {
+            uploadFloats(wide, high, picture.px).use { s ->
+                e.apply(this, s, params(ApertureParams(fStop = 1.2, focusX = .12, focusY = .5, starburst = 0.0)), 50f, false)!!
+                    .use { Img(wide, high, downloadFloats(it)) }
+            }
+        }
+        val beside = (100 until high - 100).map { y ->
+            val x = (line(y + .5f).toInt() + 40 downTo 0).first { out.read(it, y, 1) > .45f }
+            val a = out.read(x, y, 1)
+            x + (a - .45f) / (a - out.read(x + 1, y, 1)) - line(y + .5f)
+        }
+        val wander = beside.max() - beside.min()
+        val step = beside.zipWithNext { a, b -> abs(a - b) }.max()
+        Log.i("AuriAperture", "[TEST] outline $behind behind the focus wanders by $wander px, steps $step px")
+        assertTrue("outline wanders by $wander px", wander < 1.5f)
+        assertTrue("steps of $step px", step < .3f)
+    }
+
     @Test
     fun offAndSharpLeaveThePictureAlone() {
         val e = engine()

@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of leica.apk PreviewTone lmLook(c, uv, m) (classes15.dex)
+// Verbatim port of the base camera app's PreviewTone lmLook(c, uv, m)
 // with iOS strength blend uniform and full-image strip coordinates for mode 4 vignette.
 precision highp float;
 precision highp int;

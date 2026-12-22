@@ -20,7 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Scalar parameters computed by `LeicaDaylight.apply` (`classes13.dex` offsets 23..143)
+ * Scalar parameters computed by `LeicaDaylight.apply` (the base camera app's offsets 23..143)
  * and passed as uniforms to `leica_daylight_exact.comp`.
  */
 data class LeicaDaylightParams(
@@ -67,18 +67,18 @@ data class LeicaDaylightParams(
 }
 
 /**
- * Verbatim Android port of `LeicaApkEngine` (`LeicaApkEngine.swift`).
+ * Android port of the iOS look engine.
  *
  * Ports:
- * - `FilmInput` (`classes11.dex` GLSL + iOS guards + restored tile/strip coordinates)
+ * - `FilmInput` (the base camera app's GLSL + iOS guards + restored tile/strip coordinates)
  * - `m9_distill` (derived lowres-only ONNX via shared [InferenceEngine] + Stage-1 resize + GPU apply)
  * - `B43Tone` (17^3 signed-int8 delta LUT from `libb43tone.so` `.rodata`)
- * - `LeicaDaylight` (`classes13.dex` ramps + iOS `vibranceBoost`)
- * - `M3Mono` (`classes24.dex` orange-filter panchromatic mix + S-curve + bilinear silver grain)
- * - `PreviewTone` (`classes15.dex` `lmLook` modes 1..7 + iOS `strength`)
+ * - `LeicaDaylight` (the base camera app's ramps + iOS `vibranceBoost`)
+ * - `M3Mono` (the base camera app's orange-filter panchromatic mix + S-curve + bilinear silver grain)
+ * - `PreviewTone` (the base camera app's `lmLook` modes 1..7 + iOS `strength`)
  * - `MadridShader` (`frag_madrid.c` 6-tap hash grain + optical density vignette + strip coords)
  */
-class LeicaApkEngine(
+class LookEngine(
     b43RawBytes: ByteArray?,
     val m9Distill: M9Distill,
     private val paramsShadingProvider: () -> LeicaParamsShadingEngine? = {
@@ -106,7 +106,7 @@ class LeicaApkEngine(
      * Cross-lane hook for Lane 2's `SceneColorTransferAndReferenceEngine.applyAdaptiveReferenceTone`,
      * called during full-resolution M9 Legendary/Vibrant in [applyLeicaNeuralLook].
      *
-     * Ownership contract: if the hook returns a new `GpuImage` (`result !== input`), `LeicaApkEngine`
+     * Ownership contract: if the hook returns a new `GpuImage` (`result !== input`), `LookEngine`
      * closes the previous intermediate and takes ownership of `result`.
      */
     @Volatile
@@ -190,7 +190,7 @@ class LeicaApkEngine(
     // MARK: - Full Legendary Post-Processing Chain
 
     /**
-     * Executes the authentic `leica.apk` Legendary pipeline on [gpu]:
+     * Executes the authentic Legendary pipeline on [gpu]:
      * - Mode 1 ([MODE_M9_LEGENDARY]): FilmInput -> m9_distill -> B43Tone -> LeicaDaylight -> ReferenceTone -> StockShading
      * - Mode 2 ([MODE_M9_VIBRANT]):   FilmInput -> m9_distill -> B43Tone -> LeicaDaylight (vibrant) -> ReferenceTone -> StockShading
      * - Mode 3 ([MODE_M3_MONOPAN]):   FilmInput (full-res) -> leica_filter_param_m3.bin -> M3Mono.convert
@@ -366,7 +366,7 @@ class LeicaApkEngine(
 
     // MARK: - Public Standalone Building Blocks
 
-    /** Exact verbatim `FilmInput` shader (`classes11.dex`), with halo = [FILM_INPUT_HALO] rows. */
+    /** Exact verbatim `FilmInput` shader, with halo = [FILM_INPUT_HALO] rows. */
     fun applyFilmInput(
         gpu: Gpu,
         input: GpuImage,
@@ -410,7 +410,7 @@ class LeicaApkEngine(
         applyFilmInput(this, input, metrics, iso, mono)
     }
 
-    /** Exact verbatim `LeicaDaylight.apply` (`classes13.dex`) + iOS `vibranceBoost`. */
+    /** Exact verbatim `LeicaDaylight.apply` + iOS `vibranceBoost`. */
     fun applyLeicaDaylight(
         gpu: Gpu,
         input: GpuImage,
@@ -449,7 +449,7 @@ class LeicaApkEngine(
         applyLeicaDaylight(this, input, metrics, isVibrant)
     }
 
-    /** Exact verbatim `M3Mono.convert` (`classes24.dex`). */
+    /** Exact verbatim `M3Mono.convert`. */
     fun applyM3Mono(
         gpu: Gpu,
         input: GpuImage,
@@ -482,7 +482,7 @@ class LeicaApkEngine(
         applyM3Mono(this, input, grainScale)
     }
 
-    /** Exact verbatim `PreviewTone` `lmLook(c, uv, mode)` (`classes15.dex`, modes 1..7). */
+    /** Exact verbatim `PreviewTone` `lmLook(c, uv, mode)` (the base camera app, modes 1..7). */
     fun applyPreviewLmLook(
         gpu: Gpu,
         input: GpuImage,
@@ -660,10 +660,10 @@ class LeicaApkEngine(
         private val lock = Any()
 
         @Volatile
-        private var instance: LeicaApkEngine? = null
+        private var instance: LookEngine? = null
 
         /**
-         * Initializes the shared [LeicaApkEngine], along with [InferenceEngines] and
+         * Initializes the shared [LookEngine], along with [InferenceEngines] and
          * [LeicaParamsShadingEngine] if not yet initialized.
          */
         fun init(context: Context) {
@@ -672,7 +672,7 @@ class LeicaApkEngine(
             if (instance != null) return
             synchronized(lock) {
                 if (instance == null) {
-                    instance = LeicaApkEngine(
+                    instance = LookEngine(
                         assets = context.applicationContext.assets,
                         inferenceEngine = InferenceEngines.shared,
                         paramsShadingEngine = LeicaParamsShadingEngine.shared
@@ -683,9 +683,9 @@ class LeicaApkEngine(
 
         val isInitialized: Boolean get() = instance != null
 
-        val shared: LeicaApkEngine
+        val shared: LookEngine
             get() = instance
-                ?: error("LeicaApkEngine.init(context) must be called before accessing LeicaApkEngine.shared")
+                ?: error("LookEngine.init(context) must be called before accessing LookEngine.shared")
 
         internal fun resetForTest() {
             val old = synchronized(lock) {
@@ -697,7 +697,7 @@ class LeicaApkEngine(
         }
 
         /**
-         * Exact `loadB43ToneCube()` parser from `LeicaApkEngine.swift:165-202`:
+         * Exact `loadB43ToneCube()` parser from the iOS look engine:
          * expands `17^3 * 3` signed `Int8` deltas into B-slowest, G-middle, R-fastest RGBA floats.
          */
         fun parseB43ToneCube(raw: ByteArray): CubePayload? {

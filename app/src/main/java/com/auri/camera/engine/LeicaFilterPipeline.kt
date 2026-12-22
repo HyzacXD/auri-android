@@ -3,7 +3,7 @@ package com.auri.camera.engine
 import com.auri.camera.model.FilterEntry
 
 /**
- * Complete `leica.apk` processing pipeline routing for all built-in filters in `catalog.json`
+ * Complete processing pipeline routing for all built-in filters in `catalog.json`
  * (plus user `.cube` imports), ported verbatim from `LeicaFilterPipeline` in `ImagePipeline.swift`.
  */
 sealed class LeicaFilterPipeline {
@@ -120,9 +120,9 @@ sealed class LeicaFilterPipeline {
             val key = entry.key
             if (key == "original" || entry.preset == "original") return Original
             if (entry.customPath != null) return CustomUserCube
-            if (entry.aiMode == LeicaApkEngine.MODE_M9_LEGENDARY) return M9Legendary
-            if (entry.aiMode == LeicaApkEngine.MODE_M9_VIBRANT) return M9Vibrant
-            if (entry.aiMode == LeicaApkEngine.MODE_M3_MONOPAN) return M3Monopan
+            if (entry.aiMode == LookEngine.MODE_M9_LEGENDARY) return M9Legendary
+            if (entry.aiMode == LookEngine.MODE_M9_VIBRANT) return M9Vibrant
+            if (entry.aiMode == LookEngine.MODE_M3_MONOPAN) return M3Monopan
             if (key == "leica_authentic" || entry.preset == "leica_authentic") return LeicaAuthentic
             if (key == "leica_vibrant" || entry.preset == "leica_vibrant") return LeicaVibrant
             if (key == "leica_m9" || entry.preset == "leica_m9" || key.startsWith("m9_ccd_")) return LeicaM9CCD

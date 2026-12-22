@@ -59,7 +59,7 @@ class SceneColorTransferAndReferenceEngine private constructor(
     val modelCount: Int get() = model.size
 
     /**
-     * Exact `M9ReferenceTone.profile(iso, expNs, cct)` from classes11.dex / iOS.
+     * Exact `M9ReferenceTone.profile(iso, expNs, cct)` from iOS.
      */
     fun selectProfile(metrics: LeicaSceneMetrics): Int =
         selectProfile(metrics.estimatedCCT, metrics.isDaylight)

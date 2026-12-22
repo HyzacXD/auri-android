@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of leica.apk assets/shading_script/frag_madrid.c (MadridShader)
+// Verbatim port of the base camera app's assets/shading_script/frag_madrid.c (MadridShader)
 // with iOS continuous vignetteStrength blend, final [0, 1] clamp, and full-image
 // strip/block coordinates so >16 MP horizontal strips match the whole image.
 precision highp float;

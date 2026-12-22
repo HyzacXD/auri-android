@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of cameralook_night_shoulder (NightHighlights.shoulder in classes19.dex):
+// Verbatim port of cameralook_night_shoulder (NightHighlights.shoulder):
 // Above 0.72 -> 0.72 + 0.28 * u / (1 + 0.32 * u), preserving RGB hue ratios.
 precision highp float;
 precision highp int;

@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of leica_palette_values_pixel (PaletteValues.pixel in classes25.dex):
+// Verbatim port of leica_palette_values_pixel (PaletteValues.pixel):
 // Y = 0.213R + 0.715G + 0.072B, saturation, contrast about 128, temp/tint shifts,
 // radial vignette, and deterministic hash grain.
 precision highp float;

@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of cameralook_tone_film (LeicaReferenceAndTone.swift / classes19.dex):
+// Verbatim port of cameralook_tone_film (LeicaReferenceAndTone.swift):
 // CLU1 tetrahedral 3D LUT + domain min/max -> RGB/Luma curves -> ToneMath.intensify
 // -> ToneMath.film clarity, radial vignette, and 3-band shadows/midtones/highlights grain.
 precision highp float;

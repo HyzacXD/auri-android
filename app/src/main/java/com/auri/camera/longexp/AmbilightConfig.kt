@@ -3,7 +3,7 @@ package com.auri.camera.longexp
 import com.auri.camera.model.LongExposureMode
 import kotlin.math.max
 
-/** One scene of leica.apk's `ambilight_parameter.xml`. */
+/** One scene of the base camera app's `ambilight_parameter.xml`. */
 data class AmbilightConfig(
     /** Share of full brightness by which a pixel must differ to count as moving. */
     val motionThreshold: Float,

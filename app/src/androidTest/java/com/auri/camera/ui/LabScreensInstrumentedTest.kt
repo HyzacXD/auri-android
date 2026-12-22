@@ -36,6 +36,7 @@ import com.auri.camera.model.ExifMetadata
 import com.auri.camera.model.FrameStyle
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.RenderParams
+import com.auri.camera.update.UpdateChannel
 import com.auri.camera.ui.common.AuriTheme
 import com.auri.camera.ui.filters.FilterLibraryScreen
 import com.auri.camera.ui.lab.LabEditor
@@ -270,6 +271,7 @@ class LabScreensInstrumentedTest {
     fun settingsChangeTheRealValues() {
         val grid = settings.showGrid.value
         val algo = settings.normalAlgo.value
+        val channel = settings.updateChannel.value
         var checks = 0
         try {
             rule.setContent { AuriTheme { SettingsScreen(settings, store, { "REPORT TEXT" }, {}, {}, {}, updateStatus = "You're up to date", onCheckNow = { checks++ }) } }
@@ -281,12 +283,17 @@ class LabScreensInstrumentedTest {
             assertEquals(!grid, settings.showGrid.value)
             rule.onNodeWithText("Check Now").performScrollTo().performClick()
             assertEquals(1, checks)
+            rule.onNodeWithText("Update Channel").performClick()
+            rule.onNodeWithText(UpdateChannel.DEV.label).performClick()
+            assertEquals(UpdateChannel.DEV, settings.updateChannel.value)
+            assertEquals("another channel is asked at once", 2, checks)
             rule.onNodeWithText("You're up to date").assertIsDisplayed()
             shot("settings_update")
             rule.onNodeWithText("Camera & Iro Capabilities").performScrollTo().performClick()
             rule.onNodeWithText("REPORT TEXT").performScrollTo().assertIsDisplayed()
             shot("settings_end")
         } finally {
+            settings.setUpdateChannel(channel)
             settings.setShowGrid(grid)
             settings.setNormalAlgo(algo)
         }

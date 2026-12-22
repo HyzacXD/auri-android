@@ -225,7 +225,7 @@ class CameraLookToneEngine private constructor(
     }
 
     /**
-     * Exact `NightHighlights.shoulder` (classes19.dex): triggers when dark night scene
+     * Exact `NightHighlights.shoulder`: triggers when dark night scene
      * (`p50 < 0.30 && estimatedLux < 60.0`) or when [force] is true, rolling speculars above 0.72
      * via `0.72 + 0.28 * u / (1 + 0.32 * u)`.
      *
@@ -374,7 +374,7 @@ class CameraLookToneEngine private constructor(
         }
 
         /**
-         * Exact parser for leica.apk `CLU1` binary LUT format (`ToneTable.<init>` in classes19.dex):
+         * Exact parser for the base camera app's `CLU1` binary LUT format (`ToneTable.<init>`):
          * BE u32 magic `0x434C5531`, BE u32 `n` (32 or 33), BE f32 `min[3]`, BE f32 `max[3]`,
          * then `n^3 * 3` BE f32 entries in B-major (`((b * n + g) * n + r) * 3`) order.
          */

@@ -1,5 +1,5 @@
 #version 310 es
-// Verbatim port of M3Mono.convert silver-halide pipeline (classes24.dex)
+// Verbatim port of M3Mono.convert silver-halide pipeline
 // using full-image pixel coordinates for strip-consistent bilinear grain.
 precision highp float;
 precision highp int;

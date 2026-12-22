@@ -97,7 +97,7 @@ internal class BitmapSource(private val bitmap: Bitmap, private val crop: Rect) 
  */
 class ImagePipeline internal constructor(
     private val catalog: LutCatalog,
-    private val leica: LeicaApkEngine,
+    private val leica: LookEngine,
     private val shading: LeicaParamsShadingEngine,
     private val reference: SceneColorTransferAndReferenceEngine,
     private val ipe: LeicaIpeAeEngine,
@@ -402,13 +402,13 @@ class ImagePipeline internal constructor(
                         work.set(custom.apply(gpu, work.image, unitStrength, iso, isPreview))
                     } else {
                         val mode = when (pipeline) {
-                            LeicaFilterPipeline.M3Monopan -> LeicaApkEngine.MODE_M3_MONOPAN
-                            LeicaFilterPipeline.M9Vibrant -> LeicaApkEngine.MODE_M9_VIBRANT
-                            else -> LeicaApkEngine.MODE_M9_LEGENDARY
+                            LeicaFilterPipeline.M3Monopan -> LookEngine.MODE_M3_MONOPAN
+                            LeicaFilterPipeline.M9Vibrant -> LookEngine.MODE_M9_VIBRANT
+                            else -> LookEngine.MODE_M9_LEGENDARY
                         }
                         val lit = work.image
                         val neuralMetrics = stats.neuralMetrics(gpu, lit)
-                        val grids = if (mode == LeicaApkEngine.MODE_M3_MONOPAN || neuralMetrics == null || isPreview) {
+                        val grids = if (mode == LookEngine.MODE_M3_MONOPAN || neuralMetrics == null || isPreview) {
                             null
                         } else {
                             stats.m9Grids(gpu) {
@@ -889,10 +889,10 @@ class ImagePipeline internal constructor(
 
         private fun create(context: Context): ImagePipeline {
             GpuContext.init(context)
-            LeicaApkEngine.init(context)
+            LookEngine.init(context)
             return ImagePipeline(
                 catalog = LutCatalog.getInstance(context),
-                leica = LeicaApkEngine.shared,
+                leica = LookEngine.shared,
                 shading = LeicaParamsShadingEngine.shared,
                 reference = SceneColorTransferAndReferenceEngine.getInstance(context),
                 ipe = LeicaIpeAeEngine.getInstance(context),
@@ -941,8 +941,8 @@ internal data class FinishAmounts(
         ): FinishAmounts {
             val unit = min(1.0, scaledStrength)
             val neuralVignette = when (entry.aiMode) {
-                LeicaApkEngine.MODE_M9_LEGENDARY, LeicaApkEngine.MODE_M3_MONOPAN -> 0.72 * unit
-                LeicaApkEngine.MODE_M9_VIBRANT -> 0.42 * unit
+                LookEngine.MODE_M9_LEGENDARY, LookEngine.MODE_M3_MONOPAN -> 0.72 * unit
+                LookEngine.MODE_M9_VIBRANT -> 0.42 * unit
                 else -> 0.0
             }
             val styleVignette = when (style) {
@@ -954,7 +954,7 @@ internal data class FinishAmounts(
             val catalogVignette =
                 if (pipeline == LeicaFilterPipeline.CameraLookCLU1) 0.0 else entry.defaultVignette * unit * 1.4
             val neuralGrain = when (entry.aiMode) {
-                LeicaApkEngine.MODE_M9_LEGENDARY, LeicaApkEngine.MODE_M9_VIBRANT -> 0.26 * unit
+                LookEngine.MODE_M9_LEGENDARY, LookEngine.MODE_M9_VIBRANT -> 0.26 * unit
                 else -> 0.0
             }
             val grain = if (entry.key.startsWith("cl_")) 0.0 else max(neuralGrain, entry.defaultGrain * unit)

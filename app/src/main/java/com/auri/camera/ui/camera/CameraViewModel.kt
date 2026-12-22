@@ -249,7 +249,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             delay(4_000)
             if (!s.checkForUpdates.value) return
         }
-        val found = when (val answer = Updates.check()) {
+        val found = when (val answer = Updates.check(s.updateChannel.value)) {
             is UpdateAnswer.Newer -> answer.release
             UpdateAnswer.UpToDate -> null
             UpdateAnswer.NoConnection -> {
@@ -267,11 +267,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     var updateStatus by mutableStateOf<String?>(null)
         private set
 
+    private var manualCheck: Job? = null
+
     fun checkNow() {
-        if (updateStatus == CHECKING) return
+        // Asked again, perhaps for another channel: only the newest question counts
+        manualCheck?.cancel()
         updateStatus = CHECKING
-        viewModelScope.launch {
-            updateStatus = when (val answer = Updates.check()) {
+        manualCheck = viewModelScope.launch {
+            updateStatus = when (val answer = Updates.check(s.updateChannel.value)) {
                 is UpdateAnswer.Newer -> "${answer.release.versionName} is out".also { update = answer.release }
                 UpdateAnswer.UpToDate -> "You're up to date".also { update = null }
                 UpdateAnswer.NoConnection -> "Could not reach GitHub"

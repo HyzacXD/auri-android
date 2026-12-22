@@ -20,7 +20,16 @@ data class Release(val versionCode: Int, val versionName: String, val url: Strin
 
 /** `update.json` in the repository, written by `scripts/update_json.py` after every release. */
 @Serializable
-private data class UpdateFile(val release: Release? = null, val alpha: Release? = null)
+private data class UpdateFile(val release: Release? = null, val dev: Release? = null)
+
+/** Which versions the user wants to hear about. */
+enum class UpdateChannel(val label: String) {
+    /** Finished versions only: 1.0.0, 1.1, 2.0.3. */
+    MAIN("Main"),
+
+    /** Alphas, betas and other tries as well. */
+    DEV("Dev (betas and alphas)")
+}
 
 sealed interface UpdateAnswer {
     data class Newer(val release: Release) : UpdateAnswer
@@ -36,20 +45,23 @@ object Updates {
     private const val MAX_BYTES = 64 * 1024
     private val json = Json { ignoreUnknownKeys = true }
 
-    /** What [text] offers beyond the installed version. Alphas are only for those who already run one. */
-    fun newer(text: String, versionCode: Int, versionName: String): Release? {
+    private val finished = Regex("""\d+(\.\d+)*""")
+
+    /** What [text] offers on [channel] beyond the installed version. */
+    fun newer(text: String, versionCode: Int, channel: UpdateChannel): Release? {
         val file = try {
             json.decodeFromString<UpdateFile>(text)
         } catch (_: IllegalArgumentException) {
             return null
         }
-        return listOfNotNull(file.release, file.alpha.takeIf { "alpha" in versionName })
+        return listOfNotNull(file.release, file.dev)
+            .filter { channel == UpdateChannel.DEV || finished.matches(it.versionName) }
             .filter { it.versionCode > versionCode && it.url.startsWith(PAGES) }.maxByOrNull { it.versionCode }
     }
 
-    suspend fun check(): UpdateAnswer = withContext(Dispatchers.IO) {
+    suspend fun check(channel: UpdateChannel): UpdateAnswer = withContext(Dispatchers.IO) {
         try {
-            newer(read(), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)?.let(UpdateAnswer::Newer) ?: UpdateAnswer.UpToDate
+            newer(read(), BuildConfig.VERSION_CODE, channel)?.let(UpdateAnswer::Newer) ?: UpdateAnswer.UpToDate
         } catch (e: IOException) {
             Log.i(TAG, "no answer: $e")
             UpdateAnswer.NoConnection

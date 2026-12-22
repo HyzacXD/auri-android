@@ -23,7 +23,7 @@ Settings → System → "Camera & Iro Capabilities" shows what Auri found.
 
 ## Going online
 
-Auri reads one public file from this repository, [`update.json`](update.json), when it opens, and says so if there is a newer version. It sends nothing about you, your phone or your photos; as with any download, GitHub sees the IP address. Settings → System → "Check for Updates" turns it off. Nothing else in the app uses the network, and the usage statistics that ML Kit would send are taken out.
+Auri reads one public file from this repository, [`update.json`](update.json), when it opens, and says so if there is a newer version. It sends nothing about you, your phone or your photos; as with any download, GitHub sees the IP address. Settings → System → "Check for Updates" turns it off. "Update Channel" is Main unless you change it, which means finished versions only; Dev also offers betas and alphas. Nothing else in the app uses the network, and the usage statistics that ML Kit would send are taken out.
 
 If Auri crashes, it offers a report the next time it opens. The report stays on the phone unless you share it or open it as a GitHub issue.
 
@@ -49,7 +49,9 @@ You need JDK 17 and the Android SDK (platform 35).
 source scripts/env.sh
 gradle :app:assembleRelease -Pauri.phoneOnly   # app/build/outputs/apk/release
 gradle :app:testDebugUnitTest
-emu_test                           # instrumented tests, only ever on emulator-5554
+emu_test <class>                   # instrumented tests of one class, only ever on emulator-5554
+scripts/test_all.sh                # all of them on fresh emulators, about an hour
+scripts/blur_bench.py              # Virtual Aperture's shaders on the computer, in seconds
 ```
 
 Without the `auri.release*` Gradle properties (`StoreFile`, `StorePassword`, `KeyAlias`, `KeyPassword`) the release is signed with the debug key.
