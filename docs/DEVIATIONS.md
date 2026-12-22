@@ -89,7 +89,10 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **Shutter speed, ISO and manual focus** are hidden on cameras without them; the flash button on cameras without a flash.
 - **The status strip wraps** into a second line instead of squeezing its labels.
 - **No depth camera**, so nothing takes the place of the LiDAR switch.
-- **Sounds** use the media volume. With "Respect Silent Mode" they play only when the ringer is on. Computed intro sounds match the iOS formulas.
+- **Intro and tour** are Android's own: a computed lens whose ring the user turns (`ui/intro`), then four steps, the look menu included, done in the real camera (`ui/camera/Tour.kt`). The iOS cutscene, its pictures and its sounds are gone.
+- **RAW 1× HDR+** is only in Settings → Advanced; the engine button switches between the phone's own processing and Process Zero.
+- **Updates:** the app reads `update.json` from GitHub at startup; iOS has no such check.
+- **Sounds** use the media volume. With "Respect Silent Mode" they play only when the ringer is on. The chord under the name in the intro is the iOS formula.
 - **The process owns the camera engine**, so photos in the queue survive closing the screen.
 
 ## Lane 12 — launch surfaces and release

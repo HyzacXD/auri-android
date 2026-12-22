@@ -114,7 +114,7 @@ internal fun Dock(vm: CameraViewModel, width: Dp, bottom: Dp, modifier: Modifier
             val enabled = !vm.dialOpen && !capturing
             if (ScreenRules.isHq(vm.mode)) HqMenu(vm, enabled)
             else if (menu) SceneMenu(vm, enabled)
-            else if (aperture) ApertureButton(vm, !vm.dialOpen)
+            else if (aperture) Box(Modifier.beacon(vm.tour == TourStep.APERTURE && vm.sheet == null, 20.dp)) { ApertureButton(vm, !vm.dialOpen) }
         }
     }
     Row(Modifier.fillMaxWidth().height(88.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -180,7 +180,7 @@ private fun Shutter(vm: CameraViewModel, capturing: Boolean) {
             role = Role.Button
             contentDescription = if (stop) "Stop" else "Shutter"
             onClick { vm.shutterClick(); true }
-        }.size(76.dp).graphicsLayer { scaleX = scale; scaleY = scale }.pointerInput(vm) {
+        }.size(76.dp).beacon(vm.tour == TourStep.SHUTTER, 38.dp).graphicsLayer { scaleX = scale; scaleY = scale }.pointerInput(vm) {
             awaitEachGesture {
                 awaitFirstDown().consume()
                 vm.shutterDown()
@@ -267,7 +267,7 @@ private fun LookButton(vm: CameraViewModel) {
     val name = remember(key, version) { vm.catalog.byKey(key).name }
     val shape = RoundedCornerShape(14.dp)
     Column(
-        Modifier.semantics(mergeDescendants = true) { contentDescription = "Look: $name" }.widthIn(max = 94.dp).fillMaxWidth().height(48.dp).clip(shape)
+        Modifier.semantics(mergeDescendants = true) { contentDescription = "Look: $name" }.widthIn(max = 94.dp).fillMaxWidth().height(48.dp).beacon(vm.tour == TourStep.LOOK && vm.sheet == null, 14.dp).clip(shape)
             .background(Color(0.055f, 0.055f, 0.063f)).border(1.dp, Color(0.24f, 0.24f, 0.24f), shape).tap { vm.toggle(CameraViewModel.Sheet.FILTER) }
             .padding(horizontal = 6.dp),
         Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally

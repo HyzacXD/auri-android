@@ -54,7 +54,8 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     /** What the viewfinder showed when the intro began; stands in while the camera restarts. */
     private var held: GpuImage? = null
 
-    private class Intro(val kind: ModeIntro, val start: Long)
+    /** [start] is 0 while [ModeIntro.FOCUS] waits for the camera's first frame. */
+    private class Intro(val kind: ModeIntro, @Volatile var start: Long)
     @Volatile
     private var intro: Intro? = null
 
@@ -121,7 +122,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
 
     /** Lets the picture act out a mode that begins. */
     fun play(kind: ModeIntro) {
-        val own = Intro(kind, SystemClock.uptimeMillis())
+        val own = Intro(kind, if (kind == ModeIntro.FOCUS) 0 else SystemClock.uptimeMillis())
         intro = own
         scope.launch {
             try {
@@ -142,7 +143,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         }
     }
 
-    private fun seconds(i: Intro) = (SystemClock.uptimeMillis() - i.start) / 1000f
+    private fun seconds(i: Intro) = if (i.start == 0L) 0f else (SystemClock.uptimeMillis() - i.start) / 1000f
 
     private fun graded(gpu: Gpu, frame: GpuImage): GpuImage {
         val l = look()
@@ -173,6 +174,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         last = frame
         if (texture.timestampNs == 0L) return showHeld()
         framesDrawn++
+        intro?.let { if (it.start == 0L) it.start = SystemClock.uptimeMillis() }
         onFrame?.invoke(gpu) { texture.acquireImage(fullSize.width, fullSize.height) }
         if (paused || !screen.isAttached) return
         graded(gpu, frame).use(::show)

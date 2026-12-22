@@ -1,5 +1,7 @@
 package com.auri.camera.ui.common
 
+import android.content.Context
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.material3.MaterialTheme
@@ -9,7 +11,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import com.auri.camera.model.XPanTheme
 
 /** What a control tells the hand and the ear (`AudioHapticsEngine`). */
@@ -43,6 +51,21 @@ object AuriColors {
     val panel = Color(0.08f, 0.08f, 0.095f)
     val destructive = Color(1f, 0.27f, 0.23f)
 }
+
+/** Outfit, for the intro and the tour. */
+@OptIn(ExperimentalTextApi::class)
+@Composable
+fun outfit(): FontFamily {
+    val assets = LocalContext.current.assets
+    return remember(assets) {
+        FontFamily(listOf(FontWeight.Normal, FontWeight.Medium).map {
+            Font("fonts/outfit.ttf", assets, it, variationSettings = FontVariation.Settings(FontVariation.weight(it.weight)))
+        })
+    }
+}
+
+/** "Remove animations" in the system settings. */
+fun animationsOff(context: Context) = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
 fun white(alpha: Float) = Color.White.copy(alpha = alpha)
 

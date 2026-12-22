@@ -59,6 +59,15 @@ class ModeIntroInstrumentedTest {
     }
 
     @Test
+    fun theCameraComesIntoFocusAfterTheOpening() {
+        fun stripes(b: Bitmap) = (10 until 50).sumOf { abs(b.red(it, 50) - b.red(it + 1, 50)) } / 40
+        assertTrue("dark", shown(ModeIntro.FOCUS, 0f).mean() < 5)
+        val soft = shown(ModeIntro.FOCUS, 0.5f)
+        assertTrue("soft ${stripes(soft)}", stripes(soft) < 25)
+        assertTrue("as bright as the picture", abs(soft.mean() - shown(null, 0f).mean()) < 8)
+    }
+
+    @Test
     fun longExposureDrawsTrailsFromTheLightsOnly() {
         val b = shown(ModeIntro.TRAILS, 0.55f)
         // Outwards from the middle (120, 176) through the lamp

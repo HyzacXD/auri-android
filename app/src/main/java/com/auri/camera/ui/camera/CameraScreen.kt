@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +60,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Viewfinder, bars, dock and sheets. */
 @Composable
@@ -79,6 +82,11 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
     val (w, h) = ScreenRules.viewfinder(body, maxWidth.value, stage.value)
     val full = maxWidth
     val screen = maxHeight
+    val toured by vm.settings.hasCompletedTour.collectAsStateWithLifecycle()
+    val running by remember { vm.engine.status.map { it.isRunning }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
+    val touring = !toured && !vm.isLocked && running && vm.isPhoto
+    TourProgress(vm, touring)
+    TourLeavesLookMenu(vm)
 
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.padding(top = top).height(52.dp), Alignment.BottomCenter) { CameraTopBar(vm, narrow = full < 380.dp) }
@@ -87,6 +95,7 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
             // Above the viewfinder where there is room, else inside it, never across its edge
             val gap = (stage - h.dp) / 2
             StatusStrip(vm, Modifier.align(Alignment.TopCenter).padding(top = if (gap >= 40.dp) 8.dp else gap + 8.dp))
+            TourCard(vm, touring && vm.sheet == null && !vm.dialOpen, Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(gap, 0.dp)))
         }
         Dock(vm, full, bottom)
     }
@@ -97,21 +106,24 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
         fadeOut(tween(180)) + scaleOut(tween(180), 0.9f, TransformOrigin(0.5f, 1f))
     ) { ZoomDial(vm) }
 
-    // The aperture sheet does not darken: the viewfinder above it shows the effect
+    // The aperture sheet does not darken: the viewfinder above it shows the effect. In the tour no sheet does
     val sheet = vm.sheet
-    if (sheet != null) Box(Modifier.fillMaxSize().tap(onClick = vm::closeSheet).background(if (sheet == CameraViewModel.Sheet.APERTURE) Color.Transparent else Color.Black.copy(alpha = 0.45f)))
+    if (sheet != null) Box(Modifier.fillMaxSize().tap(onClick = vm::closeSheet).background(if (sheet == CameraViewModel.Sheet.APERTURE || vm.tour != null) Color.Transparent else Color.Black.copy(alpha = 0.45f)))
     for (s in CameraViewModel.Sheet.entries) AnimatedVisibility(
         sheet == s, Modifier.align(Alignment.BottomCenter), slideInVertically(spring(0.85f, Spring.StiffnessMediumLow)) { it }, slideOutVertically(tween(200)) { it }
     ) { CameraSheet(vm, s, screen) }
 
+    // Above an open sheet, which covers the lower half
+    TourCard(vm, touring && sheet != null, Modifier.padding(top = top + 44.dp))
+
     val toast = vm.toast
     var lastToast by remember { mutableStateOf("") }
     if (toast != null) lastToast = toast
-    AnimatedVisibility(toast != null, Modifier.padding(top = top + 94.dp, start = 16.dp, end = 16.dp), fadeIn(), fadeOut()) {
+    AnimatedVisibility(toast != null, Modifier.padding(top = top + 94.dp, start = 16.dp, end = 16.dp), fadeIn(initialAlpha = 0.02f), fadeOut()) {
         Text(
             lastToast,
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.background(Color(0.14f, 0.14f, 0.14f, 0.94f), CircleShape)
-                .border(1.dp, XPanTheme.orange.copy(alpha = 0.5f), CircleShape).padding(horizontal = 16.dp, vertical = 9.dp),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite }.clip(RoundedCornerShape(20.dp)).then(vm.toastAction?.let { Modifier.tap(onClick = it) } ?: Modifier).background(Color(0.14f, 0.14f, 0.14f, 0.94f), RoundedCornerShape(20.dp))
+                .border(1.dp, XPanTheme.orange.copy(alpha = 0.5f), RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 9.dp),
             Color.White, 12.5.sp, fontWeight = FontWeight.SemiBold
         )
     }

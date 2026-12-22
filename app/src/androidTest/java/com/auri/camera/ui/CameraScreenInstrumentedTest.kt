@@ -8,11 +8,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.auri.camera.MainActivity
+import com.auri.camera.aperture.ApertureParams
 import com.auri.camera.audio.AuriSounds
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.ui.camera.CameraViewModel
+import com.auri.camera.ui.camera.TourStep
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,12 +42,17 @@ class CameraScreenInstrumentedTest {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
         settings.setBody(CaptureBody.PHOTO_43)
         settings.setFilterKey("original")
+        settings.setCheckForUpdates(false)
     }
 
     private fun launch(introDone: Boolean = true) {
         settings.setHasCompletedIntro(introDone)
+        if (introDone) settings.setHasCompletedTour(true)
         activity = ActivityScenario.launch(MainActivity::class.java)
-        activity.onActivity { vm = it.camera }
+        activity.onActivity {
+            vm = it.camera
+            vm.aperture.set(ApertureParams())
+        }
         if (introDone) running()
     }
 
@@ -53,6 +60,7 @@ class CameraScreenInstrumentedTest {
 
     @After
     fun tearDown() {
+        animations(true)
         waitFor(60_000) { vm.engine.processingCount.value == 0 && vm.library.pendingSaves.value == 0 }
         activity.close()
         kotlinx.coroutines.runBlocking { vm.library.clearAll().join() }
@@ -66,7 +74,7 @@ class CameraScreenInstrumentedTest {
         while (!condition()) {
             if (System.currentTimeMillis() > end) {
                 shot("failed")
-                throw AssertionError("not after $ms ms; ${vm.engine.status.value} ${vm.engine.capture.value} zoom ${vm.engine.zoom.value} toast ${vm.toast}")
+                throw AssertionError("not after $ms ms; ${vm.engine.status.value} ${vm.engine.capture.value} zoom ${vm.engine.zoom.value} toast ${vm.toast}, tour ${vm.tour}, sheet ${vm.sheet}; ${hand.everything()}")
             }
             Thread.sleep(30)
         }
@@ -87,28 +95,109 @@ class CameraScreenInstrumentedTest {
         return b
     }
 
+    private fun animations(on: Boolean) =
+        instrumentation.uiAutomation.executeShellCommand("settings put global animator_duration_scale ${if (on) 1 else 0}").close()
+
+    /** Reached, and also there for a screen reader. */
+    private fun step(s: TourStep) {
+        waitFor(60_000) { vm.tour == s }
+        waitFor { hand.sees(s.title) }
+    }
+
+    /** The whole way of a new user: turn the ring, then do every step of the tour. */
     @Test
-    fun introLeadsThroughTheTourToTheCamera() {
+    fun introAndTourAreDoneByHand() {
+        settings.setUpdateNoticeSeen(false)
+        settings.setHasCompletedTour(false)
         launch(introDone = false)
         assertFalse("the camera waits for the intro", vm.engine.status.value.isRunning)
-        shot("intro_hold")
-        val orb = hand.bounds("Begin")
-        hand.down(orb.exactCenterX(), orb.exactCenterY())
-        Thread.sleep(300)
-        assertTrue("let go too early, it starts again", hand.sees("Begin"))
-        Thread.sleep(700)
+        waitFor { hand.sees("Turn the ring") }
+        shot("intro_1_ring", 2_000)
+        val screen = hand.bounds("Lens ring")
+        val r = screen.width() * 0.38f
+        fun at(degrees: Int) = Math.toRadians(degrees.toDouble()).let { screen.exactCenterX() + r * Math.sin(it).toFloat() to screen.exactCenterY() - r * Math.cos(it).toFloat() }
+        at(-60).let { (x, y) -> hand.down(x, y) }
+        for (d in -55..10 step 5) at(d).let { (x, y) -> hand.move(x, y); Thread.sleep(25) }
+        shot("intro_2_half", 900)
+        for (d in 15..80 step 5) at(d).let { (x, y) -> hand.move(x, y); Thread.sleep(25) }
         hand.up()
-        waitFor { hand.sees("Explore") }
-        Thread.sleep(3_200)
-        shot("intro_greeting")
-        hand.tap("Explore")
-        shot("intro_tour1")
-        hand.tap("TAP ANYWHERE TO CONTINUE")
-        Thread.sleep(400)
-        shot("intro_tour2")
-        hand.tap("TAP ANYWHERE TO CONTINUE")
+        for (i in 3..5) shot("intro_${i}_open", 250)
+        waitFor(60_000) { settings.hasCompletedIntro.value }
+        // The emulator never finishes a frame in time; an endless animation leaves no gap for the screen reader's questions
+        animations(false)
+        running()
+        step(TourStep.FOCUS)
+        shot("tour_1")
+        val finder = hand.bounds("Viewfinder")
+        val (x, y) = hand.at(finder, 0.5f, 0.4f)
+        hand.down(x, y)
+        waitFor { vm.engine.focusUi.value.isLocked }
+        hand.up()
+        step(TourStep.APERTURE)
+        shot("tour_2")
+        val before = vm.aperture.params.value
+        hand.tap("Aperture")
+        waitFor { hand.sees("OFF") }
+        shot("tour_2_sheet")
+        hand.tap("OFF")
+        step(TourStep.LOOK)
+        shot("tour_3")
+        val look = vm.catalog.top5Entries(settings.pinnedFavorites.value).first()
+        val strength = settings.filterStrength.value
+        hand.tap("Look: Original")
+        step(TourStep.LOOK_PICK)
+        shot("tour_3_pick")
+        hand.tap(look.name)
+        step(TourStep.LOOK_MOOD)
+        assertEquals(look.key, settings.filterKey.value)
+        shot("tour_3_mood")
+        hand.tap("Palette", x = 0.8f, y = 0.3f)
+        step(TourStep.LOOK_STRENGTH)
+        assertTrue(vm.palette.color > 20)
+        shot("tour_3_strength")
+        hand.tap("Next")
+        step(TourStep.LOOK_LIBRARY)
+        shot("tour_3_library")
+        hand.tap("All Looks")
+        waitFor { vm.page == CameraViewModel.Page.LOOKS }
+        hand.tap("Done")
+        step(TourStep.SHUTTER)
+        shot("tour_4")
+        hand.tap("Shutter")
+        step(TourStep.DONE)
+        shot("tour_5")
+        assertFalse("told only by closing the last card", settings.updateNoticeSeen.value)
+        hand.tap("Start shooting")
+        waitFor { settings.hasCompletedTour.value }
+        assertTrue(settings.updateNoticeSeen.value)
+        assertEquals("the blur was only for trying", before.enabled, vm.aperture.params.value.enabled)
+        assertFalse(vm.engine.focusUi.value.isLocked)
+        assertTrue(vm.palette.isNeutral)
+        assertEquals(strength, settings.filterStrength.value, 0.0)
+        assertEquals("the look stays", look.key, settings.filterKey.value)
+    }
+
+    @Test
+    fun introAndTourCanBeSkipped() {
+        settings.setHasCompletedTour(false)
+        launch(introDone = false)
+        hand.tap("Skip")
         waitFor { settings.hasCompletedIntro.value }
         running()
+        step(TourStep.FOCUS)
+        hand.tap("Skip")
+        waitFor { settings.hasCompletedTour.value && !hand.sees(TourStep.FOCUS.title) }
+    }
+
+    @Test
+    fun aNewVersionIsOfferedOnATappableToast() {
+        launch()
+        var tapped = false
+        onMain { vm.show("Auri 9 is out · Tap to get it", 60_000) { tapped = true } }
+        waitFor { hand.sees("Auri 9 is out · Tap to get it") }
+        shot("update_toast")
+        hand.tap("Auri 9 is out · Tap to get it")
+        waitFor { tapped }
     }
 
     @Test

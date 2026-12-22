@@ -147,7 +147,7 @@ private fun FilterSheet(vm: CameraViewModel, modifier: Modifier) =
                 Text(active.subtitle(), color = white(0.55f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(
-                Modifier.clip(CircleShape).background(XPanTheme.orange).tap(onClick = browse).padding(horizontal = 11.dp, vertical = 6.dp),
+                Modifier.beacon(vm.tour == TourStep.LOOK_LIBRARY, 14.dp).clip(CircleShape).background(XPanTheme.orange).tap(onClick = browse).padding(horizontal = 11.dp, vertical = 6.dp),
                 Arrangement.spacedBy(4.dp), Alignment.CenterVertically
             ) {
                 Icon(Icons.Filled.GridView, null, Modifier.size(12.dp), Color.White)
@@ -164,7 +164,7 @@ private fun FilterSheet(vm: CameraViewModel, modifier: Modifier) =
                 s.togglePinFavorite(active.key)
                 vm.show("Pinned ${active.name} to Top 5")
             }) {}
-            for (e in top) LookCard(e.name, e.badge() ?: e.cat.take(6).uppercase(), e.accent, key == e.key, pinned = true) { choose(e.key) }
+            for (e in top) Box(Modifier.beacon(vm.tour == TourStep.LOOK_PICK && e == top.first(), 13.dp)) { LookCard(e.name, e.badge() ?: e.cat.take(6).uppercase(), e.accent, key == e.key, pinned = true) { choose(e.key) } }
             Column(
                 Modifier.size(72.dp, 64.dp).clip(RoundedCornerShape(13.dp)).background(white(0.06f)).border(1.dp, white(0.14f), RoundedCornerShape(13.dp))
                     .tap(onClick = browse), Arrangement.Center, Alignment.CenterHorizontally
@@ -176,8 +176,8 @@ private fun FilterSheet(vm: CameraViewModel, modifier: Modifier) =
                 )
             }
         }
-        PalettePad(vm.palette, Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(92.dp)) { vm.palette = it }
-        LabeledSlider("STRENGTH", strength, 0.0..1.0, { "${(it * 100).roundToInt()}%" }, Modifier.padding(horizontal = 18.dp)) { if (key != "original") s.setFilterStrength(it) }
+        PalettePad(vm.palette, Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(92.dp).beacon(vm.tour == TourStep.LOOK_MOOD, 14.dp)) { vm.palette = it }
+        LabeledSlider("STRENGTH", strength, 0.0..1.0, { "${(it * 100).roundToInt()}%" }, Modifier.padding(horizontal = 18.dp).beacon(vm.tour == TourStep.LOOK_STRENGTH, 14.dp)) { if (key != "original") s.setFilterStrength(it) }
     }
 
 @Composable

@@ -273,7 +273,7 @@ class LabScreensInstrumentedTest {
         try {
             rule.setContent { AuriTheme { SettingsScreen(settings, store, { "REPORT TEXT" }, {}, {}, {}) } }
             shot("settings")
-            rule.onNodeWithText("Capture Engine").performClick()
+            rule.onNodeWithText("Capture Engine").performScrollTo().performClick()
             rule.onAllNodes(hasTextNode(NormalAlgo.PROCESS_ZERO.label)).let { it[it.fetchSemanticsNodes().size - 1].performClick() }
             assertEquals(NormalAlgo.PROCESS_ZERO, settings.normalAlgo.value)
             rule.onNodeWithText("3×3 Composition Grid").performScrollTo().performClick()

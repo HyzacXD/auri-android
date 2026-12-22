@@ -60,7 +60,7 @@ class NpuTrialService : Service() {
             if (!Npu.hasRoutes(context)) return
             // Two trials that never ended: the crash also kept the file from being deleted
             for (n in NpuNetwork.entries) {
-                if (Npu.routes(context, n).all { Npu.trial(context, n, it).verdict == GpuTrial.Verdict.REJECTED }) Npu.file(context, n).delete()
+                if (Npu.possible(context, n).all { Npu.trial(context, n, it).verdict == GpuTrial.Verdict.REJECTED }) Npu.file(context, n).delete()
             }
             if (NpuNetwork.entries.all { Npu.untried(context, it) == null }) return
             try {
@@ -74,7 +74,7 @@ class NpuTrialService : Service() {
             var before = ""
             while (true) {
                 val route = Npu.untried(context, network) ?: return
-                before = attempt(context, network, route, before) + "; "
+                before += attempt(context, network, route, before) + "; "
             }
         }
 
@@ -103,7 +103,10 @@ class NpuTrialService : Service() {
                     stage("first run")
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
                     whole = model.isWholeOnNpu
-                    model.run(input).also { npu = (0..2).minOf { start = System.nanoTime(); model.run(input); millis(start) } }
+                    start = System.nanoTime()
+                    val result = model.run(input)
+                    val first = millis(start)
+                    result.also { npu = (if (first > 3_000) 0..0 else 0..2).minOf { start = System.nanoTime(); model.run(input); millis(start) } }
                 }
                 // Only now, so that both never need memory at the same time
                 stage("comparing with the processor")
@@ -113,6 +116,8 @@ class NpuTrialService : Service() {
                 val error = difference(network, got, expected)
                 kept = error < 1 && npu < cpu * 0.9f
                 trial.decide(if (kept) GpuTrial.Verdict.FAST else GpuTrial.Verdict.REJECTED, npu)
+                // Right but too slow: more exact would be slower still
+                if (route == NpuRoute.GPU && error < 1 && !kept) Npu.trial(context, network, NpuRoute.GPU_EXACT).decide(GpuTrial.Verdict.REJECTED)
                 found = "%s %.0f ms, processor %.0f ms, error %.2f of the limit, %s, prepared in %.1f s"
                     .format(Locale.US, route.label, npu, cpu, error, if (whole) "complete" else "in part", load / 1000)
             } catch (e: Throwable) {
@@ -122,7 +127,8 @@ class NpuTrialService : Service() {
             }
             Npu.remark(context, network, before + found)
             trial.end()
-            if (!kept) file.delete()
+            // An NPU that works but is switched off still needs it
+            if (Npu.possible(context, network).none { Npu.trial(context, network, it).verdict == GpuTrial.Verdict.FAST }) file.delete()
             return found
         }
 

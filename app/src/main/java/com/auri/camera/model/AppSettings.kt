@@ -20,6 +20,21 @@ class AppSettings(
     private val _hasCompletedIntro: MutableStateFlow<Boolean>
     val hasCompletedIntro: StateFlow<Boolean> get() = _hasCompletedIntro.asStateFlow()
 
+    /** The hands-on tour that follows the intro. */
+    private val _hasCompletedTour: MutableStateFlow<Boolean>
+    val hasCompletedTour: StateFlow<Boolean> get() = _hasCompletedTour.asStateFlow()
+
+    private val _checkForUpdates: MutableStateFlow<Boolean>
+    val checkForUpdates: StateFlow<Boolean> get() = _checkForUpdates.asStateFlow()
+
+    /** Whether the user was told that Auri goes online for updates; nothing is asked before. */
+    private val _updateNoticeSeen: MutableStateFlow<Boolean>
+    val updateNoticeSeen: StateFlow<Boolean> get() = _updateNoticeSeen.asStateFlow()
+
+    /** Off: Night AI and depth run on the GPU or the processor. */
+    private val _useNpu: MutableStateFlow<Boolean>
+    val useNpu: StateFlow<Boolean> get() = _useNpu.asStateFlow()
+
     private val _body: MutableStateFlow<CaptureBody>
     val body: StateFlow<CaptureBody> get() = _body.asStateFlow()
 
@@ -188,6 +203,11 @@ class AppSettings(
         _nightSeconds = MutableStateFlow(
             if (prefs.contains(KEY_NIGHT_SECS)) prefs.getInt(KEY_NIGHT_SECS, 5) else 5
         )
+        // Whoever saw the old intro is not sent through the tour
+        _hasCompletedTour = MutableStateFlow(prefs.getBoolean(KEY_TOUR_DONE, prefs.getBoolean(KEY_INTRO_DONE, false)))
+        _checkForUpdates = MutableStateFlow(prefs.getBoolean(KEY_CHECK_UPDATES, true))
+        _updateNoticeSeen = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_NOTICE, false))
+        _useNpu = MutableStateFlow(prefs.getBoolean(KEY_USE_NPU, true))
         _nightAiDenoise = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_AI_DENOISE, true))
         _nightAiDenoiseAmount = MutableStateFlow(readDouble(prefs, KEY_NIGHT_AI_DENOISE_AMT, 0.85))
         _longExpMode = MutableStateFlow(
@@ -296,6 +316,34 @@ class AppSettings(
     fun setNightSeconds(value: Int) {
         _nightSeconds.value = value
         prefs.edit().putInt(KEY_NIGHT_SECS, value).apply()
+    }
+
+fun setHasCompletedTour(value: Boolean) {
+        _hasCompletedTour.value = value
+        prefs.edit().putBoolean(KEY_TOUR_DONE, value).apply()
+    }
+
+    fun setCheckForUpdates(value: Boolean) {
+        _checkForUpdates.value = value
+        prefs.edit().putBoolean(KEY_CHECK_UPDATES, value).apply()
+    }
+
+    fun setUpdateNoticeSeen(value: Boolean) {
+        _updateNoticeSeen.value = value
+        prefs.edit().putBoolean(KEY_UPDATE_NOTICE, value).apply()
+    }
+
+    fun setUseNpu(value: Boolean) {
+        _useNpu.value = value
+        prefs.edit().putBoolean(KEY_USE_NPU, value).apply()
+    }
+
+    /** Every new version is announced at most once a day. Returns whether [versionCode] may be announced now, and notes it. */
+    fun announce(versionCode: Int, now: Long = System.currentTimeMillis()): Boolean {
+        val since = now - prefs.getLong(KEY_UPDATE_TOLD_AT, 0)
+        if (prefs.getInt(KEY_UPDATE_TOLD, 0) == versionCode && since in 0 until 86_400_000L) return false
+        prefs.edit().putInt(KEY_UPDATE_TOLD, versionCode).putLong(KEY_UPDATE_TOLD_AT, now).apply()
+        return true
     }
 
     fun setNightAiDenoise(value: Boolean) {
@@ -430,6 +478,12 @@ class AppSettings(
 
         // Exact persisted keys from iOS AppModels.swift
         const val KEY_INTRO_DONE = "intro_done"
+        const val KEY_TOUR_DONE = "tour_done"
+        const val KEY_CHECK_UPDATES = "check_updates"
+        const val KEY_UPDATE_NOTICE = "update_notice"
+        const val KEY_UPDATE_TOLD = "update_told"
+        const val KEY_UPDATE_TOLD_AT = "update_told_at"
+        const val KEY_USE_NPU = "use_npu"
         const val KEY_CAM_BODY = "cam_body"
         const val KEY_LAST_PHOTO_BODY = "last_photo_body"
         const val KEY_FILTER_KEY = "filter_key"

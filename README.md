@@ -2,7 +2,7 @@
 
 <p align="center">
   A camera and photo lab with Leica, Hasselblad, XPan and film looks. The Android version of <a href="https://github.com/HyzacXD/xpan-leica-ios">Auri for iPhone</a>.<br>
-  Android 10 or later · OpenGL ES 3.1 · no network permission
+  Android 10 or later · OpenGL ES 3.1 · goes online only to look for updates
 </p>
 
 ## Features
@@ -13,13 +13,17 @@
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.
 - **Authentic Lighting:** keeps natural light and shadow.
-- **RAW:** Process Zero or RAW HDR+, with an optional DNG.
+- **RAW:** Process Zero, HQ RAW, or RAW HDR+ for every photo (Settings → Advanced), with an optional DNG.
 - **Auri Library:** every shot keeps an ungraded master, so its look, light, aperture, crop and frame can be changed at any time.
 - **253 looks and 24 frames**, your own `.cube` files, and recipes.
 - **Ways in:** launcher shortcuts for four modes, a Quick Settings tile, and the system's camera shortcut, over the lock screen too.
 
 What a phone can do depends on what its maker lets other apps use: RAW, manual exposure, single lenses and the full sensor resolution may be missing.
 Settings → System → "Camera & Iro Capabilities" shows what Auri found.
+
+## Going online
+
+Auri reads one public file from this repository, [`update.json`](update.json), when it opens, and says so if there is a newer version. It sends nothing about you, your phone or your photos; as with any download, GitHub sees the IP address. Settings → System → "Check for Updates" turns it off. Nothing else in the app uses the network, and the usage statistics that ML Kit would send are taken out.
 
 ## Neural processors
 
@@ -31,9 +35,9 @@ Night AI and the depth behind Virtual Aperture can run on the phone's NPU. Auri 
 | LiteRT with Qualcomm's library | Snapdragon, only when built with `-Pauri.snapdragon`: that adds Qualcomm's own runtime (about 65 MB, Qualcomm's licence) | Night AI and depth |
 | Android's NNAPI | Any phone whose maker installed a driver for it, such as Exynos or Snapdragon | Night AI |
 
-The first way that passes is used. Where none does, the GPU and the processor do the work.
+The first way that passes is used. Where none does, the GPU and the processor do the work. Settings → Advanced → "Use Neural Chip (NPU)" turns the NPU off, for phones where it is weak.
 
-None of this has been confirmed on a real phone yet.
+Confirmed on a real phone so far: Night AI and depth on a Dimensity 9500. Snapdragon, Exynos and depth on the GPU are untested.
 
 ## Build
 

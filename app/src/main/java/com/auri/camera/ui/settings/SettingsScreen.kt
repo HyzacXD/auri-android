@@ -69,13 +69,17 @@ import com.auri.camera.ui.common.TopBar
 import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
 import com.auri.camera.ui.lab.LabViewModel
+import com.auri.camera.update.Release
+import com.auri.camera.update.openRelease
+import com.auri.camera.BuildConfig
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 /** Every row of `SettingsView`. [hardwareReport] is asked for when its section opens. */
 @Composable
 fun SettingsScreen(
-    settings: AppSettings, library: LibraryStore, hardwareReport: () -> String, onOpenFrames: () -> Unit, onReplayIntro: () -> Unit, onClose: () -> Unit
+    settings: AppSettings, library: LibraryStore, hardwareReport: () -> String, onOpenFrames: () -> Unit, onReplayIntro: () -> Unit, onClose: () -> Unit,
+    update: Release? = null
 ) {
     val context = LocalContext.current
     var clearing by remember { mutableStateOf(false) }
@@ -86,9 +90,7 @@ fun SettingsScreen(
     Column(Modifier.fillMaxSize().background(AuriColors.sheet).systemBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         TopBar("Camera Settings", end = { BarButton("Done", onClick = onClose) })
         Column(Modifier.widthIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 28.dp)) {
-            val algo by settings.normalAlgo.collectAsStateWithLifecycle()
-            Section("CAPTURE & SAVE", algo.descriptionText) {
-                Choice("Capture Engine", settings.normalAlgo, NormalAlgo.entries, { it.label }, settings::setNormalAlgo)
+            Section("CAPTURE & SAVE") {
                 Choice("Capture Animation", settings.captureFX, CaptureFXStyle.entries, { it.label }, settings::setCaptureFX)
                 Toggle("Save RAW (DNG)", settings.saveRawDng, settings::setSaveRawDng)
                 Toggle("Keep Full-Frame Original", settings.keepOriginal, settings::setKeepOriginal)
@@ -148,8 +150,24 @@ fun SettingsScreen(
                 Toggle("Electronic Spirit Level", settings.showLevel, settings::setShowLevel)
                 Choice("Lens Switch FX", settings.lensSwitchFX, LensSwitchFX.entries, { it.label }, settings::setLensSwitchFX)
             }
+            val algo by settings.normalAlgo.collectAsStateWithLifecycle()
+            Section("ADVANCED", algo.descriptionText) {
+                Toggle(
+                    "Use Neural Chip (NPU)", settings.useNpu, settings::setUseNpu,
+                    detail = "Turn off if Night or Aperture is slow or looks wrong. The graphics chip or the processor takes over."
+                )
+                Choice("Capture Engine", settings.normalAlgo, NormalAlgo.entries, { it.label }, settings::setNormalAlgo)
+            }
             Section("SYSTEM") {
-                Line(Modifier.tap(onClick = onReplayIntro)) { Text("Replay Intro Cutscene", color = XPanTheme.orange, fontSize = 14.sp) }
+                Line(if (update == null) Modifier else Modifier.tap { openRelease(context, update) }) {
+                    Text("Version ${BuildConfig.VERSION_NAME}", Modifier.weight(1f), Color.White, 14.sp)
+                    if (update != null) Text("Get ${update.versionName}", color = XPanTheme.orange, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+                Toggle(
+                    "Check for Updates", settings.checkForUpdates, settings::setCheckForUpdates,
+                    detail = "Looks on GitHub for a newer version when Auri opens. Sends nothing about you or your photos."
+                )
+                Line(Modifier.tap(onClick = onReplayIntro)) { Text("Replay Intro & Tour", color = XPanTheme.orange, fontSize = 14.sp) }
                 Line(Modifier.tap { report = if (report == null) hardwareReport() else null }) {
                     Text("Camera & Iro Capabilities", Modifier.weight(1f), Color.White, 14.sp)
                     Icon(if (report == null) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null, Modifier.size(20.dp), white(0.5f))

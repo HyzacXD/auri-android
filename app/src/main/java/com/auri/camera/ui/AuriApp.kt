@@ -85,11 +85,11 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
         { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) }, label = "page"
     ) { shown ->
         when (shown) {
-            null -> IntroScreen(vm.sounds) { vm.settings.setHasCompletedIntro(true) }
+            null -> IntroScreen(vm.sounds, vm::introSeen)
             "CAMERA" -> CameraScreen(vm)
             Page.SETTINGS.name -> SettingsScreen(
                 vm.settings, vm.library, vm.engine::hardwareReport, { vm.open(Page.FRAMES) },
-                { vm.closePage(); vm.settings.setHasCompletedIntro(false) }, vm::closePage
+                vm::replayIntro, vm::closePage, vm.update
             )
             Page.FRAMES.name -> {
                 val last by vm.engine.lastPhoto.collectAsStateWithLifecycle()

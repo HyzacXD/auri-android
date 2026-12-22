@@ -1,0 +1,30 @@
+name: update.json
+# The app reads update.json at startup to learn about new versions
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: update-json
+
+jobs:
+  write:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Write the file
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/update_json.py > "$RUNNER_TEMP/update.json" && mv "$RUNNER_TEMP/update.json" update.json
+      - name: Commit it if it changed
+        run: |
+          git add update.json
+          git diff --cached --quiet && exit 0
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Update update.json"
+          git push

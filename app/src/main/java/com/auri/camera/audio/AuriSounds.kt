@@ -113,24 +113,9 @@ class AuriSounds(context: Context, private val settings: AppSettings) : CaptureF
         timer = 0
     }
 
-    // --- intro: also with interface sounds switched off, as on iOS
-
-    fun letterSuck() {
-        play("sfx_letter_suck", 0.92f, always = true)
-    }
-
-    fun dotDrop() {
-        play("sfx_dot_drop", 0.95f, always = true)
-        haptic(Haptic.HEAVY)
-        main.postDelayed({ haptic(Haptic.LIGHT) }, 52)
-    }
+    // --- intro
 
     fun play(s: Synth) {
-        when (s) {
-            Synth.HOLD_PRESS, Synth.WHOOSH_1, Synth.WHOOSH_2 -> haptic(Haptic.LIGHT)
-            Synth.HOLD_COMPLETE -> haptic(Haptic.HEAVY)
-            else -> Unit
-        }
         if (!audible()) return
         val pcm = s.samples()
         synchronized(lock) {
@@ -187,7 +172,7 @@ class AuriSounds(context: Context, private val settings: AppSettings) : CaptureF
         const val TAG = "AuriSounds"
         val FILES = listOf(
             "curtain", "x2d_curtain", "filter_tick", "focus_click", "lens_shutter_close", "lens_shutter_open", "selftimer_run",
-            "sfx_dot_drop", "sfx_letter_suck", "shutter_classic", "shutter_leica_mech", "shutter_leica_modern", "shutter_oppo"
+            "shutter_classic", "shutter_leica_mech", "shutter_leica_modern", "shutter_oppo"
         )
     }
 }

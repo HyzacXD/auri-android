@@ -43,6 +43,8 @@ class EndToEndInstrumentedTest {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
         val s = AppSettings.shared
         s.setHasCompletedIntro(true)
+        s.setHasCompletedTour(true)
+        s.setCheckForUpdates(false)
         s.setSaveToAuriLibrary(true)
         s.setBody(CaptureBody.PHOTO_43)
         s.setFilterKey("original")

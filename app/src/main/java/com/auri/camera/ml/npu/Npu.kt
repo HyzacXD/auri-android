@@ -105,7 +105,27 @@ internal object Npu {
     /** Tests turn it off: the emulator's GPU is this computer's processor. */
     internal var gpu = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
-    fun routes(context: Context, network: NpuNetwork): List<NpuRoute> = buildList {
+    /** Counts the switch being turned, so that open sessions notice. */
+    @Volatile
+    var changes = 0
+        private set
+
+    // A file, not a preference: the trial's process must see it too
+    private fun off(context: Context) = File(folder(context), "off")
+    fun isAllowed(context: Context) = !off(context).exists()
+
+    /** The switch in the settings, for phones whose NPU is weak or faulty. Returns whether it changed. */
+    fun allow(context: Context, on: Boolean): Boolean {
+        if (isAllowed(context) == on) return false
+        if (on) off(context).delete() else off(context).also { it.parentFile?.mkdirs() }.writeText("")
+        changes++
+        return true
+    }
+
+    fun routes(context: Context, network: NpuNetwork) = possible(context, network).filter { it.isGpu || isAllowed(context) }
+
+    /** Also those the user switched off. */
+    fun possible(context: Context, network: NpuNetwork): List<NpuRoute> = buildList {
         if (simulated != null || NpuVendor.of(context) != null) add(NpuRoute.LITERT)
         if (nnapi && network == NpuNetwork.NIGHT) add(NpuRoute.NNAPI)
         if (gpu && network == NpuNetwork.DEPTH) addAll(listOf(NpuRoute.GPU, NpuRoute.GPU_EXACT))
@@ -113,7 +133,7 @@ internal object Npu {
 
     /** Whether there is anything but the processor to try. */
     fun hasRoutes(context: Context) = NpuNetwork.entries.any { routes(context, it).isNotEmpty() }
-    private fun isPresent(context: Context) = NpuNetwork.entries.any { n -> routes(context, n).any { !it.isGpu } }
+    private fun isPresent(context: Context) = NpuNetwork.entries.any { n -> possible(context, n).any { !it.isGpu } }
 
     /** The first route that proved itself. */
     private fun chosen(context: Context, network: NpuNetwork) =
@@ -233,7 +253,7 @@ internal object Npu {
 
     /** For the settings: what runs where, and why. Meant for finding faults, so it says more than it has to. */
     fun report(context: Context): String = buildString {
-        append("NPU: ${chip()}").append(if (isPresent(context)) "" else " (no usable NPU driver)")
+        append("NPU: ${chip()}").append(if (!isPresent(context)) " (no usable NPU driver)" else if (isAllowed(context)) "" else " (turned off in Settings)")
         for (network in NpuNetwork.entries) append("\n").append(report(context, network))
         if (NpuNetwork.entries.any { UNFINISHED in remarkOn(context, it).orEmpty() }) {
             TrialEnd.describe(context)?.let { append("\nLast NPU trial ended: $it") }
@@ -260,10 +280,10 @@ internal object Npu {
                 else -> "tested and not used"
             }
         }
-        val (gpuRoutes, npuRoutes) = routes(context, network).partition { it.isGpu }
+        val (gpuRoutes, npuRoutes) = possible(context, network).partition { it.isGpu }
         return buildString {
             append("${network.label}: runs on $runsOn")
-            append("\n  NPU: ").append(state(npuRoutes))
+            append("\n  NPU: ").append(if (npuRoutes.isEmpty() || isAllowed(context)) state(npuRoutes) else "turned off in Settings")
             append("\n  GPU: ").append(gpu?.text ?: state(gpuRoutes))
             append("\n  Tests: ").append(remarkOn(context, network) ?: "none so far")
             append("\n  Last used: ").append(lastUse(context, network) ?: "not yet")

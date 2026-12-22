@@ -24,9 +24,13 @@ Networks on neural processors and GPUs (`com.google.ai.edge.litert:litert`, `lit
 
 Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0.
 
+## Outfit
+
+Typeface of the intro and the tour (`fonts/outfit.ttf`), https://github.com/Outfitio/Outfit-Fonts. Copyright 2021 The Outfit Project Authors. SIL Open Font License 1.1, full text in `app/src/main/assets/fonts/OFL.txt`.
+
 ## ML Kit
 
-Bundled face detection and selfie segmentation. Proprietary, under the ML Kit terms of service: https://developers.google.com/ml-kit/terms. Both models are part of the app; Auri has no network permission.
+Bundled face detection and selfie segmentation. Proprietary, under the ML Kit terms of service: https://developers.google.com/ml-kit/terms. Both models are part of the app; the services that would send ML Kit's usage statistics are removed from it.
 
 ## MIT License
 

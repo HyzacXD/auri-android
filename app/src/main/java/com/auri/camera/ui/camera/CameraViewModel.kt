@@ -19,7 +19,12 @@ import com.auri.camera.camera.CaptureUi
 import com.auri.camera.camera.LastPhoto
 import com.auri.camera.catalog.LutCatalog
 import com.auri.camera.library.LibraryStore
+import com.auri.camera.gpu.ModeIntro
+import com.auri.camera.ml.npu.Npu
 import com.auri.camera.ml.npu.NpuTrialService
+import com.auri.camera.update.Release
+import com.auri.camera.update.Updates
+import com.auri.camera.update.openRelease
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
@@ -94,6 +99,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     var shutterPressed by mutableStateOf(false)
         private set
 
+    /** What a tap on the toast does. */
+    var toastAction by mutableStateOf<(() -> Unit)?>(null)
+        private set
+    /** A newer version on GitHub. */
+    var update by mutableStateOf<Release?>(null)
+        private set
+    var tour by mutableStateOf<TourStep?>(null)
+        private set
+
     private var toastJob: Job? = null
     private var introJob: Job? = null
     private var dimJob: Job? = null
@@ -121,7 +135,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         )
         sync()
         viewModelScope.launch { merge(*look.toTypedArray()).collect { sync() } }
-        viewModelScope.launch { engine.toasts.collect(::show) }
+        viewModelScope.launch(Dispatchers.IO) { s.useNpu.collect { if (Npu.allow(auri, it)) tryNpuLater() } }
+        viewModelScope.launch { engine.toasts.collect { show(it) } }
         viewModelScope.launch { s.longExpMode.drop(1).collect { engine.longExposureSceneChanged() } }
         viewModelScope.launch {
             engine.status.map { it.lensTag to it.isFront }.distinctUntilChanged().drop(1).collect {
@@ -151,12 +166,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private var npuTrial: Job? = null
 
     fun startCamera() {
-        npuTrial?.cancel()
-        npuTrial = viewModelScope.launch(Dispatchers.IO) {
-            delay(8_000)
-            // Not next to a photo that is being taken or developed
-            while (engine.capture.value.isCapturing || engine.processingCount.value > 0) delay(2_000)
-            NpuTrialService.startIfNeeded(auri)
+        tryNpuLater()
+        if (!lookedForUpdate) {
+            lookedForUpdate = true
+            viewModelScope.launch { lookForUpdate() }
         }
         if (auri.cameraScreen !== this) {
             auri.cameraScreen = this
@@ -166,6 +179,102 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             sync()
         }
         engine.start()
+    }
+
+    private fun tryNpuLater() {
+        npuTrial?.cancel()
+        npuTrial = viewModelScope.launch(Dispatchers.IO) {
+            delay(8_000)
+            // Not next to a photo that is being taken or developed, nor to somebody's first steps
+            while (engine.capture.value.isCapturing || engine.processingCount.value > 0 || !s.hasCompletedTour.value) delay(2_000)
+            NpuTrialService.startIfNeeded(auri)
+        }
+    }
+
+    private var lookedForUpdate = false
+
+    /** Once per start. The user hears about it before the first time, in the tour or here. */
+    private suspend fun lookForUpdate() {
+        suspend fun idle() {
+            delay(3_000)
+            while (page != null || sheet != null || toast != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(1_000)
+        }
+        if (isLocked) return
+        idle()
+        if (!s.checkForUpdates.value) return
+        if (!s.updateNoticeSeen.value) {
+            show("Auri now checks GitHub for new versions when it opens. You can turn that off in Settings.", 6_000)
+            s.setUpdateNoticeSeen(true)
+            delay(8_000)
+            if (!s.checkForUpdates.value) return
+        }
+        val found = Updates.check() ?: return
+        update = found
+        idle()
+        if (s.announce(found.versionCode)) show("Auri ${found.versionName} is out · Tap to get it", 8_000) { openRelease(auri, found) }
+    }
+
+    // --- tour
+
+    /** What the tour changes and gives back. */
+    private var beforeTour: Before? = null
+
+    private class Before(val aperture: ApertureParams, val palette: PaletteSelection, val strength: Double)
+
+    fun beginTour() {
+        beforeTour = Before(aperture.params.value, palette, s.filterStrength.value)
+        tour = TourStep.FOCUS
+    }
+
+    fun tourGoesOn(done: TourStep) {
+        if (tour == done) tour = TourStep.entries[done.ordinal + 1]
+    }
+
+    /** Past a part of the look menu without trying it; the menu closes after the last one. */
+    fun tourNext() {
+        val step = tour ?: return
+        if (step == TourStep.LOOK_LIBRARY) closeSheet()
+        tourGoesOn(step)
+    }
+
+    /** Before a look was chosen the tour asks for it again. */
+    fun tourLeftLookMenu() {
+        val step = tour ?: return
+        if (step.isInLookMenu) tour = if (step == TourStep.LOOK_PICK) TourStep.LOOK else TourStep.SHUTTER
+    }
+
+    fun skipTour() = leaveTour()
+
+    /** After the last step, which mentions the updates. */
+    fun endTour() {
+        s.setUpdateNoticeSeen(true)
+        leaveTour()
+    }
+
+    private fun leaveTour() {
+        tour = null
+        beforeTour?.let {
+            aperture.set(it.aperture)
+            palette = it.palette
+            s.setFilterStrength(it.strength)
+        }
+        beforeTour = null
+        if (engine.focusUi.value.isLocked) unlock()
+        s.setHasCompletedTour(true)
+    }
+
+    /** The intro has ended: the first picture comes into focus. */
+    fun introSeen() {
+        s.setHasCompletedIntro(true)
+        engine.playIntro(ModeIntro.FOCUS)
+    }
+
+    fun replayIntro() {
+        closePage()
+        tour = null
+        selectPhoto()
+        s.setHasCompletedTour(false)
+        s.setHasCompletedIntro(false)
     }
 
     /** Ignored when another screen has already taken over. */
@@ -235,7 +344,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun nextEngine() {
         sounds.tick()
-        val next = NormalAlgo.entries[(s.normalAlgo.value.ordinal + 1) % NormalAlgo.entries.size]
+        // RAW 1× HDR+ is only in Settings → Advanced: HQ RAW does nearly the same
+        val next = if (s.normalAlgo.value == NormalAlgo.HARDWARE_ISP) NormalAlgo.PROCESS_ZERO else NormalAlgo.HARDWARE_ISP
         s.setNormalAlgo(next)
         show("Capture Engine: ${next.label}")
     }
@@ -314,11 +424,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         return LabSource.Session(last.master ?: return null, last.exif, last.params)
     }
 
-    fun show(text: String) {
+    fun show(text: String, millis: Long = 2_100, action: (() -> Unit)? = null) {
         toast = text
+        toastAction = action
         toastJob?.cancel()
         toastJob = viewModelScope.launch {
-            delay(2_100)
+            delay(millis)
             toast = null
         }
     }

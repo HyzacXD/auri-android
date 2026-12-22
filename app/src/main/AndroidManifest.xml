@@ -6,10 +6,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
-    <!-- The app must have no INTERNET permission (ARCHITECTURE.md). Remove any merged by libraries. -->
-    <uses-permission
-        android:name="android.permission.INTERNET"
-        tools:node="remove" />
+    <!-- Only for update/Updates.kt, which reads one file from GitHub. Nothing else in the app may go online. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission
         android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
@@ -30,6 +28,7 @@
         android:largeHeap="true"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="false"
         android:theme="@style/Theme.Auri">
 
         <activity
@@ -87,6 +86,17 @@
             android:name=".ml.npu.NpuTrialService"
             android:exported="false"
             android:process=":npu" />
+
+        <!-- ML Kit would send usage statistics to Google through these as soon as the app may go online -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            tools:node="remove" />
 
         <!-- Depth network on the GPU: since Android 12 a phone's OpenCL is only visible to apps that name it -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />

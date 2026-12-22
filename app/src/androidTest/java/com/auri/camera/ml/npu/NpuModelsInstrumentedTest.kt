@@ -242,6 +242,38 @@ class NpuModelsInstrumentedTest {
         override fun predict(argb: IntArray, width: Int, height: Int) = inner.predict(argb, width, height).also { used++ }
     }
 
+    /** The switch in the settings: it works at once, keeps what the trial found out, and the report says so. */
+    @Test
+    fun theUserCanTurnTheNpuOff() {
+        accept(NpuNetwork.DEPTH)
+        val slow = Count(object : DepthModel {
+            override fun warmUp() = Unit
+            override fun predict(argb: IntArray, width: Int, height: Int) = ApertureDepthMap(1, 1, floatArrayOf(7f))
+        })
+        val model = NpuDepthModel(context, slow)
+        fun predict() = model.predict(picture(), ApertureDepthEstimator.INPUT_WIDTH, ApertureDepthEstimator.INPUT_HEIGHT)
+        try {
+            predict()
+            assertEquals("on the NPU", 0, slow.used)
+            assertTrue(Npu.allow(context, false))
+            assertFalse("no change", Npu.allow(context, false))
+            predict()
+            assertEquals("not on the NPU", 1, slow.used)
+            assertTrue("turned off in Settings" in Npu.report(context))
+            Npu.gpu = true
+            assertEquals(listOf(NpuRoute.GPU, NpuRoute.GPU_EXACT), Npu.routes(context, NpuNetwork.DEPTH))
+            // A GPU that fails its trial meanwhile must not take the NPU's file along
+            Npu.trial(context, NpuNetwork.DEPTH, NpuRoute.GPU_EXACT).decide(GpuTrial.Verdict.REJECTED)
+            NpuTrialService.attempt(context, NpuNetwork.DEPTH)
+            assertEquals(GpuTrial.Verdict.REJECTED, Npu.trial(context, NpuNetwork.DEPTH, NpuRoute.GPU).verdict)
+            Npu.gpu = false
+        } finally {
+            Npu.allow(context, true)
+        }
+        predict()
+        assertEquals("back without a new trial", 1, slow.used)
+    }
+
     @Test
     fun depthMovesToTheNpuAndBack() {
         InferenceEngines.init(context)

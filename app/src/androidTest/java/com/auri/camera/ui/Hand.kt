@@ -17,9 +17,15 @@ class Hand {
         serviceInfo = serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS }
     }
 
+    /** The tool remembers old texts of things that changed in place. */
+    private fun root(): AccessibilityNodeInfo? {
+        if (android.os.Build.VERSION.SDK_INT >= 34) ui.clearCache()
+        return ui.rootInActiveWindow
+    }
+
     private fun find(label: String, part: Boolean): Rect? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue += ui.rootInActiveWindow ?: return null
+        queue += root() ?: return null
         while (queue.isNotEmpty()) {
             val n = queue.removeFirst()
             if (n.isVisibleToUser && listOf(n.text, n.contentDescription).any { it != null && if (part) label in it else it.toString() == label })
@@ -27,6 +33,22 @@ class Hand {
             for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
         }
         return null
+    }
+
+    /** Everything a screen reader finds, for failure messages. */
+    fun everything(): String {
+        val start = SystemClock.uptimeMillis()
+        val out = ArrayList<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        root()?.let(queue::add)
+        var n = 0
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            n++
+            listOfNotNull(node.text, node.contentDescription).forEach { out += if (node.isVisibleToUser) "$it" else "($it)" }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        return "$n nodes in ${SystemClock.uptimeMillis() - start} ms, windows ${ui.windows.map { it.title }}: $out"
     }
 
     fun sees(label: String, part: Boolean = false) = find(label, part) != null

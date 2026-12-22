@@ -21,9 +21,17 @@ interface DepthModel {
 internal class NpuDepthModel(private val context: Context, private val other: DepthModel = OnnxDepthModel()) : DepthModel {
     private var npu: Npu.Session? = null
     private var asked = 0L
+    private var changes = Npu.changes
 
     /** The trial may end while the app runs, so ask again now and then. */
     private fun session(): Npu.Session? {
+        if (changes != Npu.changes) {
+            // The switch in the settings: choose again
+            changes = Npu.changes
+            npu?.close()
+            npu = null
+            asked = 0
+        }
         val now = System.nanoTime()
         if (npu == null && (asked == 0L || now - asked > 5_000_000_000)) {
             asked = now

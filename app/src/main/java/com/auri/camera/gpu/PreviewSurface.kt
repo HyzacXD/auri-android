@@ -7,7 +7,7 @@ import android.opengl.GLES31
 import android.view.Surface
 
 /** How the viewfinder acts out a capture mode for a moment when it begins. The order is known to the shader. */
-enum class ModeIntro(val seconds: Float) { SHARPEN(0.7f), TRAILS(1f), LIFT(0.7f) }
+enum class ModeIntro(val seconds: Float) { SHARPEN(0.7f), TRAILS(1f), LIFT(0.7f), FOCUS(1.4f) }
 
 /**
  * On-screen EGL window presentation target for displaying a [GpuImage] onto an Android [Surface]
@@ -297,8 +297,26 @@ vec3 lift() {
     return clamp(mix(c, c * vec3(0.09, 0.10, 0.16) + grain * 0.10, dark), 0.0, 1.0);
 }
 
+// After the opening: out of the dark and out of focus, lamps as discs
+vec3 focus() {
+    float left = 1.0 - clamp(uTime / 1.4, 0.0, 1.0);
+    float r = 0.05 * left * left * (3.0 - 2.0 * left);
+    vec3 c = at(vUv);
+    if (r > 0.0004) {
+        float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        vec4 sum = vec4(0.0);
+        for (int i = 0; i < 48; i++) {
+            float a = turn + float(i) * 2.3999632;
+            vec3 p = at(clamp(vUv + vec2(cos(a), sin(a) * uAspect) * r * sqrt((float(i) + 0.5) / 48.0), 0.0, 1.0));
+            sum += vec4(p, 1.0) * (1.0 + 5.0 * pow(max(p.r, max(p.g, p.b)), 6.0));
+        }
+        c = sum.rgb / sum.a;
+    }
+    return c * smoothstep(0.0, 0.45, uTime);
+}
+
 void main() {
-    vec3 c = uIntro == 1 ? sharpen() : uIntro == 2 ? trails() : uIntro == 3 ? lift() : at(vUv);
+    vec3 c = uIntro == 4 ? focus() : uIntro == 1 ? sharpen() : uIntro == 2 ? trails() : uIntro == 3 ? lift() : at(vUv);
     fragColor = vec4(c, 1.0);
 }
 """

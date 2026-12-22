@@ -15,8 +15,8 @@ android {
         applicationId = "com.xpanleica.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20003
-        versionName = "1.0.0-beta2-alpha2"
+        versionCode = 20004
+        versionName = "1.0.0-beta2-alpha3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
