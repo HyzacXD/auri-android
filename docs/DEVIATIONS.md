@@ -97,3 +97,8 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **Camera Control and the Action button** become the system's camera shortcut (`STILL_IMAGE_CAMERA`), a Quick Settings tile and four launcher shortcuts.
 - **No `IMAGE_CAPTURE`:** other apps cannot ask Auri for a single photo. iOS has no counterpart.
 - **Long exposures** carry shutter speed and ISO only when the camera reports them; the lock screen camera was checked against a PIN on the emulator.
+
+## Neural processors
+
+- Night AI and the depth model run on the NPU of MediaTek Dimensity chips, and of Snapdragon chips in the Snapdragon build, once a trial in a separate process showed right results and more speed than the processor. iOS leaves that choice to Core ML.
+- The flip button is drawn for Auri: SF Symbols may only be used on Apple devices.

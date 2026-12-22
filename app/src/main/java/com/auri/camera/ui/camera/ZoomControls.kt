@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFlorist
@@ -52,6 +51,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.res.vectorResource
+import com.auri.camera.R
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,7 +137,7 @@ internal fun LensBar(vm: CameraViewModel, room: Dp, modifier: Modifier = Modifie
                     )
                 }
             }
-            IconDisc(Icons.Filled.Cameraswitch, if (status.isFront) "Switch to the back camera" else "Switch to the front camera", status.isFront, null, size, vm::flip)
+            IconDisc(ImageVector.vectorResource(R.drawable.ic_flip_camera), if (status.isFront) "Switch to the back camera" else "Switch to the front camera", status.isFront, null, size, vm::flip)
         }
     }
 }
