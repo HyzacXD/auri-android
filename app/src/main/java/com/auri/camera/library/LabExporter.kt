@@ -54,7 +54,7 @@ class LabExporter(context: Context) {
         GpuContext.stills.submit { pipeline.renderFull(this, picture, params, exif) }
 
     private suspend fun save(image: Bitmap, params: RenderParams, exif: ExifMetadata): SavedPhoto = try {
-        MediaExport.savePhoto(app, image, exif, LutCatalog.getInstance(app).byKey(params.filterKey).name)
+        MediaExport.savePhoto(app, image, exif, LutCatalog.getInstance(app).byKey(params.filterKey).name, ultraHdr = params.ultraHdr)
     } finally {
         image.recycle()
     }

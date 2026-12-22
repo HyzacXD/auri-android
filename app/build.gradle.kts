@@ -12,11 +12,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.xpanleica.camera"
+        applicationId = "com.auri.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20004
-        versionName = "1.0.0-beta2-alpha3"
+        versionCode = 20005
+        versionName = "1.0.0-beta3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

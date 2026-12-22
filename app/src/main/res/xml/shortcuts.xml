@@ -6,7 +6,7 @@
         android:shortcutLongLabel="@string/shortcut_xpan_long">
         <intent
             android:action="com.auri.camera.action.XPAN"
-            android:targetPackage="com.xpanleica.camera"
+            android:targetPackage="com.auri.camera"
             android:targetClass="com.auri.camera.MainActivity" />
     </shortcut>
     <shortcut
@@ -16,7 +16,7 @@
         android:shortcutLongLabel="@string/shortcut_hq_long">
         <intent
             android:action="com.auri.camera.action.HQ"
-            android:targetPackage="com.xpanleica.camera"
+            android:targetPackage="com.auri.camera"
             android:targetClass="com.auri.camera.MainActivity" />
     </shortcut>
     <shortcut
@@ -26,7 +26,7 @@
         android:shortcutLongLabel="@string/shortcut_night_long">
         <intent
             android:action="com.auri.camera.action.NIGHT"
-            android:targetPackage="com.xpanleica.camera"
+            android:targetPackage="com.auri.camera"
             android:targetClass="com.auri.camera.MainActivity" />
     </shortcut>
     <shortcut
@@ -36,7 +36,7 @@
         android:shortcutLongLabel="@string/shortcut_long_long">
         <intent
             android:action="com.auri.camera.action.LONG_EXPOSURE"
-            android:targetPackage="com.xpanleica.camera"
+            android:targetPackage="com.auri.camera"
             android:targetClass="com.auri.camera.MainActivity" />
     </shortcut>
 </shortcuts>

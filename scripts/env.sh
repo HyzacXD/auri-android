@@ -34,7 +34,7 @@ emu_test() (
     e install -r -t "${apk}/debug/app-debug.apk" >/dev/null || exit 1
     e install -r -t "${apk}/androidTest/debug/app-debug-androidTest.apk" >/dev/null || exit 1
     out="$(timeout 600 adb -s emulator-5554 shell am instrument -w "${filter[@]}" \
-        com.xpanleica.camera.test/androidx.test.runner.AndroidJUnitRunner 9>&-)"
+        com.auri.camera.test/androidx.test.runner.AndroidJUnitRunner 9>&-)"
     echo "${out}"
     grep -q '^OK (' <<<"${out}"
 )

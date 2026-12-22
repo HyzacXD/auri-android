@@ -217,7 +217,9 @@ class LibraryStore internal constructor(root: File, private val options: () -> O
     private fun thumbnail(image: Bitmap): Bitmap {
         val k = min(1.0, THUMB_EDGE / max(image.width, image.height))
         val small = Bitmap.createScaledBitmap(image, max(1, (image.width * k).roundToInt()), max(1, (image.height * k).roundToInt()), true)
-        return if (small === image) image.copy(Bitmap.Config.ARGB_8888, false) else small
+        val thumb = if (small === image) image.copy(Bitmap.Config.ARGB_8888, false) else small
+        if (Build.VERSION.SDK_INT >= 34 && thumb.hasGainmap()) thumb.gainmap = null
+        return thumb
     }
 
     // MARK: - Editing

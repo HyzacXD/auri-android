@@ -2,6 +2,9 @@
 
 ## Lane 3: pipeline, frames, export
 - The DNG of a photo is a second file with the same base name (`XPAN_xxxxxxxx.jpg` + `.dng`); MediaStore has no paired resource like PhotoKit.
+  Because a gallery shows both, HQ RAW saves one only with "Save RAW (DNG)" on; iOS always does.
+- Ultra HDR is new. Its gain map is worked out from the brightness of the finished picture (`UltraHdr`), not taken from the camera or
+  from RAW headroom, so it always fits crop, rotation and frame. The viewfinder and the Lab show the picture without it.
 - Not ported because iOS never calls them: `applyLunaAi`, `applyFilmGrain`, the `statsOverride` parameter.
 - Viewfinder scene statistics refresh at most every 100 ms.
 - Photos above 16 MP run in strips; bloom and halation are then blurred at 1/8 size. Tested equal to the whole image within 1/255.

@@ -51,13 +51,14 @@ data class EditRecipe(
     val lunaBadgeText: String = "IRO.",
     val customDeviceName: String = "",
     val customSubtitle: String = "",
-    val masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH."
+    val masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH.",
+    val ultraHdr: Boolean = false
 ) {
     val renderParams: RenderParams
         get() = RenderParams(
             filterKey, filterStrength, leicaStyle, authenticLighting, sceneTier, isNightStack, exposureSec, zoomRatio, lensAperture,
             palette, adjust, exposureEV, aperture, body, frameStyle, autoFrame, showLunaBadge, lunaBadgeText, customDeviceName,
-            customSubtitle, masterLensName
+            customSubtitle, masterLensName, ultraHdr
         )
 
     companion object {
@@ -67,7 +68,8 @@ data class EditRecipe(
                 p.filterKey, p.filterStrength, p.leicaStyle, p.authenticLighting, p.sceneTier, p.isNightStack, p.exposureSec,
                 p.zoomRatio, p.lensAperture, p.palette, p.adjust, p.exposureEV,
                 p.aperture.copy(focusX = focus?.first, focusY = focus?.second, orientation = 0, metricDepth = null, depthZoom = 1.0),
-                p.body, p.frameStyle, p.autoFrame, p.showLunaBadge, p.lunaBadgeText, p.customDeviceName, p.customSubtitle, p.masterLensName
+                p.body, p.frameStyle, p.autoFrame, p.showLunaBadge, p.lunaBadgeText, p.customDeviceName, p.customSubtitle, p.masterLensName,
+                p.ultraHdr
             )
         }
     }
@@ -87,7 +89,8 @@ internal object EditRecipeSerializer : KSerializer<EditRecipe> {
         val palette: PaletteSelection? = null, val adjust: ColorAdjust? = null, val exposureEV: Double? = null,
         val aperture: ApertureParams? = null, val body: CaptureBody? = null, val frameStyle: FrameStyle? = null,
         val autoFrame: Boolean? = null, val showLunaBadge: Boolean? = null, val lunaBadgeText: String? = null,
-        val customDeviceName: String? = null, val customSubtitle: String? = null, val masterLensName: String? = null
+        val customDeviceName: String? = null, val customSubtitle: String? = null, val masterLensName: String? = null,
+        val ultraHdr: Boolean? = null
     )
 
     override val descriptor: SerialDescriptor = Fields.serializer().descriptor
@@ -98,7 +101,7 @@ internal object EditRecipeSerializer : KSerializer<EditRecipe> {
             Fields(
                 filterKey, filterStrength, leicaStyle, authenticLighting, sceneTier, isNightStack, exposureSec, zoomRatio, lensAperture,
                 palette, adjust, exposureEV, aperture, body, frameStyle, autoFrame, showLunaBadge, lunaBadgeText, customDeviceName,
-                customSubtitle, masterLensName
+                customSubtitle, masterLensName, ultraHdr
             )
         )
     }
@@ -122,7 +125,8 @@ internal object EditRecipeSerializer : KSerializer<EditRecipe> {
             f.exposureSec ?: d.exposureSec, f.zoomRatio ?: d.zoomRatio, f.lensAperture ?: d.lensAperture, f.palette ?: d.palette,
             f.adjust ?: d.adjust, f.exposureEV ?: d.exposureEV, f.aperture ?: d.aperture, f.body ?: d.body, f.frameStyle ?: d.frameStyle,
             f.autoFrame ?: d.autoFrame, f.showLunaBadge ?: d.showLunaBadge, f.lunaBadgeText ?: d.lunaBadgeText,
-            f.customDeviceName ?: d.customDeviceName, f.customSubtitle ?: d.customSubtitle, f.masterLensName ?: d.masterLensName
+            f.customDeviceName ?: d.customDeviceName, f.customSubtitle ?: d.customSubtitle, f.masterLensName ?: d.masterLensName,
+            f.ultraHdr ?: d.ultraHdr
         )
     }
 }

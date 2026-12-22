@@ -65,6 +65,7 @@ import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.FrameStyle
 import com.auri.camera.model.LeicaGlobalStyle
+import com.auri.camera.model.LightMode
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
@@ -83,7 +84,8 @@ internal fun CameraTopBar(vm: CameraViewModel, narrow: Boolean, modifier: Modifi
     val s = vm.settings
     val body by s.body.collectAsStateWithLifecycle()
     val style by s.leicaStyle.collectAsStateWithLifecycle()
-    val light by s.authenticLighting.collectAsStateWithLifecycle()
+    val authentic by s.authenticLighting.collectAsStateWithLifecycle()
+    val hdr by s.ultraHdr.collectAsStateWithLifecycle()
     val status by vm.engine.status.collectAsStateWithLifecycle()
     val gap = if (narrow) 5.dp else 7.dp
     Row(modifier.fillMaxWidth().height(46.dp).padding(horizontal = if (narrow) 8.dp else 10.dp), Arrangement.spacedBy(gap), Alignment.CenterVertically) {
@@ -102,10 +104,13 @@ internal fun CameraTopBar(vm: CameraViewModel, narrow: Boolean, modifier: Modifi
             Box(Modifier.size(7.5.dp).background(if (on) XPanTheme.leicaRed else white(0.35f), CircleShape))
             Text(if (on) style.shortLabel else "LEICA", color = white(if (on) 1f else 0.82f), fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 0.4.sp)
         }
-        BarPill(light, XPanTheme.amber, XPanTheme.amber, "Authentic Lighting", if (light) "On" else "Off", vm::toggleLight) {
+        val light = authentic || hdr
+        BarPill(light, XPanTheme.amber, XPanTheme.amber, "Light", LightMode.of(authentic, hdr).label, vm::nextLight) {
             val color = if (light) Color.Black else white(0.82f)
-            Icon(if (light) Icons.Filled.WbSunny else Icons.Outlined.WbSunny, null, Modifier.size(13.dp), color)
-            if (!narrow) Text("LIGHT", color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Black, letterSpacing = 0.3.sp)
+            // A narrow phone shows no text, so the sign itself has to tell
+            if (hdr && narrow) Text("HDR", color = color, fontSize = 9.sp, fontWeight = FontWeight.Black)
+            else Icon(if (light) Icons.Filled.WbSunny else Icons.Outlined.WbSunny, null, Modifier.size(13.dp), color)
+            if (!narrow) Text(if (hdr) "HDR" else "LIGHT", color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Black, letterSpacing = 0.3.sp)
         }
         RoundButton(Icons.Filled.Tune, "Pro controls", !vm.adjust.isZero || !vm.manual.isAutoExposure) { vm.toggle(CameraViewModel.Sheet.PRO) }
     }

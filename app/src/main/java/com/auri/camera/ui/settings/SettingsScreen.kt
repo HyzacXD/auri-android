@@ -79,7 +79,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: AppSettings, library: LibraryStore, hardwareReport: () -> String, onOpenFrames: () -> Unit, onReplayIntro: () -> Unit, onClose: () -> Unit,
-    update: Release? = null
+    update: Release? = null, onReport: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var clearing by remember { mutableStateOf(false) }
@@ -168,6 +168,7 @@ fun SettingsScreen(
                     detail = "Looks on GitHub for a newer version when Auri opens. Sends nothing about you or your photos."
                 )
                 Line(Modifier.tap(onClick = onReplayIntro)) { Text("Replay Intro & Tour", color = XPanTheme.orange, fontSize = 14.sp) }
+                Line(Modifier.tap(onClick = onReport)) { Text("Report a Problem", color = XPanTheme.orange, fontSize = 14.sp) }
                 Line(Modifier.tap { report = if (report == null) hardwareReport() else null }) {
                     Text("Camera & Iro Capabilities", Modifier.weight(1f), Color.White, 14.sp)
                     Icon(if (report == null) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null, Modifier.size(20.dp), white(0.5f))

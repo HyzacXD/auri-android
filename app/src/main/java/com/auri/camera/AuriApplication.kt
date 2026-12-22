@@ -22,6 +22,7 @@ class AuriApplication : Application() {
         super.onCreate()
         // The NPU trial needs neither the GPU nor the settings, which belong to the app's own process
         if (Application.getProcessName() != packageName) return
+        CrashReport.install(this)
         GpuContext.init(this)
         ApertureDepthEstimator.sharedModel = { NpuDepthModel(this) }
         AppSettings.init(this)

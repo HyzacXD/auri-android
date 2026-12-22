@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -66,7 +67,9 @@ class FrameRenderer internal constructor(private val media: (String) -> Bitmap?,
         exif: ExifMetadata,
         customDeviceName: String = "",
         customSubtitle: String = "",
-        masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH."
+        masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH.",
+        /** Told where the photo itself lies in the result. */
+        onPlaced: (Rect) -> Unit = {}
     ): Bitmap {
         val pw = photo.width.toFloat()
         val ph = photo.height.toFloat()
@@ -78,7 +81,7 @@ class FrameRenderer internal constructor(private val media: (String) -> Bitmap?,
         val note = customSubtitle.trim()
         val spec = "${exif.focalString}  ${exif.apertureString}  ${exif.shutterString}  ${exif.isoString}"
         val date = exif.dateLabel
-        val f = Job(photo, pw, ph, u, base, dev, note, spec, date, exif)
+        val f = Job(photo, pw, ph, u, base, dev, note, spec, date, exif, onPlaced)
 
         return when (style) {
             FrameStyle.NONE -> photo
@@ -110,7 +113,8 @@ class FrameRenderer internal constructor(private val media: (String) -> Bitmap?,
 
     private inner class Job(
         val photo: Bitmap, val pw: Float, val ph: Float, val u: Float, val base: Float,
-        val dev: String, val note: String, val spec: String, val date: String, val exif: ExifMetadata
+        val dev: String, val note: String, val spec: String, val date: String, val exif: ExifMetadata,
+        val onPlaced: (Rect) -> Unit
     ) {
         private fun canvas(w: Float, h: Float, background: Int?, draw: Canvas.(Float, Float) -> Unit): Bitmap {
             val out = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
@@ -120,7 +124,10 @@ class FrameRenderer internal constructor(private val media: (String) -> Bitmap?,
             return out
         }
 
-        private fun Canvas.photo(x: Float, y: Float) = drawBitmap(photo, x, y, null)
+        private fun Canvas.photo(x: Float, y: Float) {
+            drawBitmap(photo, x, y, null)
+            onPlaced(Rect(x.toInt(), y.toInt(), x.toInt() + photo.width, y.toInt() + photo.height))
+        }
 
         /** Exact leica/1 strip: 144 units high, 48 margin, 64 badge, 24 gaps around a hairline. */
         fun leicaStrip(dark: Boolean, frosted: Boolean): Bitmap {

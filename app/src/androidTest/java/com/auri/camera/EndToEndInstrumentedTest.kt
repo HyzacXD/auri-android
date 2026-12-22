@@ -10,6 +10,8 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import android.os.Build
+import com.auri.camera.model.LightMode
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
@@ -116,9 +118,12 @@ class EndToEndInstrumentedTest {
 
         val saved = gallery()
         // The library keeps one of its own only if asked to
-        assertEquals("$what: DNG", if (mode == CaptureMode.HQ_RAW || AppSettings.shared.saveRawDng.value) 1 else 0, saved.count { it.mime == "image/x-adobe-dng" })
+        assertEquals("$what: DNG", if (AppSettings.shared.saveRawDng.value) 1 else 0, saved.count { it.mime == "image/x-adobe-dng" })
         val photo = saved.single { it.mime == "image/jpeg" }
         assertTrue("$what: ${photo.path}", photo.path.startsWith("DCIM") || photo.path.startsWith("Pictures"))
+        if (Build.VERSION.SDK_INT >= 34) context.contentResolver.openInputStream(ContentUris.withAppendedId(images, photo.id))!!.use {
+            assertEquals("$what: Ultra HDR", AppSettings.shared.light == LightMode.ULTRA_HDR, BitmapFactory.decodeStream(it)!!.hasGainmap())
+        }
         // The phone is upright and the format is 4:3
         assertEquals("$what: ${photo.width}x${photo.height}", 4f / 3, photo.height.toFloat() / photo.width, 0.02f)
         assertTrue("$what: at least a megapixel", photo.width * photo.height > 1_000_000)
@@ -143,7 +148,12 @@ class EndToEndInstrumentedTest {
     }
 
     @Test
-    fun singlePhotos() = shootOnBothCameras(CaptureMode.NORMAL, CaptureMode.FAST, CaptureMode.DOUBLE_EXP)
+    fun singlePhotos() = try {
+        AppSettings.shared.setLight(LightMode.ULTRA_HDR)
+        shootOnBothCameras(CaptureMode.NORMAL, CaptureMode.FAST, CaptureMode.DOUBLE_EXP)
+    } finally {
+        AppSettings.shared.setLight(LightMode.OFF)
+    }
 
     @Test
     fun mergedPhotos() = shootOnBothCameras(CaptureMode.HQ, CaptureMode.UP)
@@ -153,7 +163,18 @@ class EndToEndInstrumentedTest {
         launch<MainActivity>(Intent(context, MainActivity::class.java))
         if (!vm.engine.status.value.hasRaw) onMain { vm.flip() }
         waitFor("a camera with RAW") { vm.engine.status.value.let { it.isRunning && it.hasRaw } }
-        shoot(CaptureMode.HQ_RAW, vm.engine.status.value.isFront)
+        val settings = AppSettings.shared
+        val before = settings.saveRawDng.value
+        try {
+            settings.setSaveRawDng(false)
+            shoot(CaptureMode.HQ_RAW, vm.engine.status.value.isFront)
+            settings.setSaveRawDng(true)
+            settings.setLight(LightMode.ULTRA_HDR)
+            shoot(CaptureMode.HQ_RAW, vm.engine.status.value.isFront)
+        } finally {
+            settings.setSaveRawDng(before)
+            settings.setLight(LightMode.OFF)
+        }
     }
 
     @Test

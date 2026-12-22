@@ -12,7 +12,7 @@
 - **Night:** a merged stack, cleaned by a neural network on the NPU, the GPU or the processor, whichever works on the phone.
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.
-- **Authentic Lighting:** keeps natural light and shadow.
+- **Light:** Authentic Lighting keeps natural light and shadow; Ultra HDR lets highlights glow on HDR screens (Android 14 or later).
 - **RAW:** Process Zero, HQ RAW, or RAW HDR+ for every photo (Settings → Advanced), with an optional DNG.
 - **Auri Library:** every shot keeps an ungraded master, so its look, light, aperture, crop and frame can be changed at any time.
 - **253 looks and 24 frames**, your own `.cube` files, and recipes.
@@ -24,6 +24,8 @@ Settings → System → "Camera & Iro Capabilities" shows what Auri found.
 ## Going online
 
 Auri reads one public file from this repository, [`update.json`](update.json), when it opens, and says so if there is a newer version. It sends nothing about you, your phone or your photos; as with any download, GitHub sees the IP address. Settings → System → "Check for Updates" turns it off. Nothing else in the app uses the network, and the usage statistics that ML Kit would send are taken out.
+
+If Auri crashes, it offers a report the next time it opens. The report stays on the phone unless you share it or open it as a GitHub issue.
 
 ## Neural processors
 

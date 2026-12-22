@@ -128,7 +128,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             MediaExport.savePhoto(app, original, exif, "Original")
         }
         val name = filterName(params)
-        val saved = MediaExport.savePhoto(app, photo, exif, if (raw != null) "$name · ${job.algo.shortTag}" else name, dng.takeIf { job.saveRaw })
+        val saved = MediaExport.savePhoto(app, photo, exif, if (raw != null) "$name · ${job.algo.shortTag}" else name, dng.takeIf { job.saveRaw }, params.ultraHdr)
         val note = when {
             wantsRaw && raw == null && job.zoomed -> "${job.algo.label}: RAW needs an unzoomed lens — used Hardware ISP"
             wantsRaw && raw == null -> "${job.algo.label}: Lens does not expose RAW — used Hardware ISP"
@@ -165,7 +165,10 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val params = badge(shot, shot.mode.lunaBadgeSuffix)
         val isRaw = shot.mode == CaptureMode.HQ_RAW
         val raws = if (isRaw) frames.filter { it.raw != null } else emptyList()
-        val dng = raws.firstOrNull()?.let { f -> rawFrame(shot, f)?.let(DngWriter::writeToBytes) }
+        // Next to the photo only when asked for: the gallery would show both
+        val dng = if (settings.saveRawDng.value || settings.saveToAuriLibrary.value && settings.keepRawDngInAuriLibrary.value) {
+            raws.firstOrNull()?.let { f -> rawFrame(shot, f)?.let(DngWriter::writeToBytes) }
+        } else null
         var used = 0
         val developed = if (raws.isEmpty()) null else {
             used = raws.size
@@ -199,7 +202,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             CaptureMode.HQ_RAW -> if (real) "HQ RAW" else "HQ"
             else -> "HQ"
         }
-        MediaExport.savePhoto(app, photo, exif, "${filterName(params)} · $tag", dng)
+        MediaExport.savePhoto(app, photo, exif, "${filterName(params)} · $tag", dng.takeIf { settings.saveRawDng.value }, params.ultraHdr)
         val total = frames.size
         val note = when (shot.mode) {
             CaptureMode.UP -> "Ultra Pixel: Merged $used/$total frames (${(photo.width.toLong() * photo.height / 1e6).roundToInt()}MP)"
@@ -246,7 +249,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             )
             val photo = GpuContext.stills.submit { pipeline.renderFull(this, master, params, exif, applyCrop = false, applyFrame = params.autoFrame) }
             library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.NIGHT, NormalAlgo.HARDWARE_ISP, null)
-            MediaExport.savePhoto(app, photo, exif, "${filterName(params)} Night")
+            MediaExport.savePhoto(app, photo, exif, "${filterName(params)} Night", ultraHdr = params.ultraHdr)
             val ai = if (s.usedNeuralDenoise) " · AI Denoise" else ""
             return Developed(photo, master, exif, "Night Stack: ${s.frameCount}/${frames.size} frames aligned & fused$ai")
         } finally {
@@ -303,7 +306,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val params = shot.params.copy(sceneTier = shot.sceneTier, lunaBadgeText = "IRO. ${mode.fullTitle}")
         val photo = GpuContext.stills.submit { pipeline.renderFull(this, master, params, exif, applyCrop = false, applyFrame = params.autoFrame) }
         library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.LONG_EXP, NormalAlgo.HARDWARE_ISP, null)
-        MediaExport.savePhoto(app, photo, exif, "${filterName(params)} ${mode.fullTitle}")
+        MediaExport.savePhoto(app, photo, exif, "${filterName(params)} ${mode.fullTitle}", ultraHdr = params.ultraHdr)
         return Developed(photo, master, exif, "${mode.fullTitle}: $count frames blended")
     }
 
@@ -312,7 +315,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val master = ImagePipelinePhotos.blendDoubleExposure(first, second)
         val photo = GpuContext.stills.submit { pipeline.renderFull(this, master, shot.params, exif, applyFrame = shot.params.autoFrame) }
         library.saveCapture(LibraryStore.Master.Image(master), photo, shot.params, exif, CaptureMode.DOUBLE_EXP, NormalAlgo.HARDWARE_ISP, null)
-        MediaExport.savePhoto(app, photo, exif, "${filterName(shot.params)} 2x")
+        MediaExport.savePhoto(app, photo, exif, "${filterName(shot.params)} 2x", ultraHdr = shot.params.ultraHdr)
         Developed(photo, master, exif, null)
     }
 

@@ -7,6 +7,9 @@ import android.view.KeyEvent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import android.os.Build
+import com.auri.camera.model.LightMode
+import com.auri.camera.CrashReport
 import com.auri.camera.MainActivity
 import com.auri.camera.aperture.ApertureParams
 import com.auri.camera.audio.AuriSounds
@@ -252,6 +255,31 @@ class CameraScreenInstrumentedTest {
         hand.tap("Close zoom dial")
         hand.tap("Switch to the back camera")
         waitFor { vm.engine.status.value.let { !it.isFront && it.isRunning } }
+    }
+
+    @Test
+    fun lightHasThreeStatesAndACrashCanBeReported() {
+        settings.setLight(LightMode.OFF)
+        CrashReport.write(context, "main", IllegalStateException("lens cap on"))
+        try {
+            launch()
+            waitFor(40_000) { hand.sees("Auri closed unexpectedly") }
+            shot("report")
+            assertTrue(vm.report!!.text.let { "lens cap on" in it && "Lenses:" in it && "RAW DNG" in it })
+            hand.tap("Not now")
+            waitFor { vm.report == null }
+            waitFor { CrashReport.pending(context) == null }
+            for (mode in listOf(LightMode.AUTHENTIC, LightMode.ULTRA_HDR, LightMode.OFF)) {
+                if (mode == LightMode.ULTRA_HDR && Build.VERSION.SDK_INT < 34) continue
+                hand.tap("Light")
+                waitFor { settings.light == mode }
+                assertEquals(mode, onMain { vm.engine.renderParams.light })
+                shot("light_${mode.name.lowercase()}")
+            }
+        } finally {
+            CrashReport.clear(context)
+            settings.setLight(LightMode.OFF)
+        }
     }
 
     @Test

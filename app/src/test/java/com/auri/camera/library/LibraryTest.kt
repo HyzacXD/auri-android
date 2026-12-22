@@ -71,7 +71,7 @@ class LibraryTest {
         filterKey = "k", filterStrength = 0.4, authenticLighting = true, sceneTier = SceneTier.DARK, zoomRatio = 2.5f,
         adjust = ColorAdjust(contrast = 12.0), exposureEV = -0.7,
         aperture = ApertureParams(enabled = true, style = ApertureStyle.HEART, focusX = .2, focusY = .3, orientation = 1),
-        body = CaptureBody.XPAN, frameStyle = FrameStyle.LEICA_FILM_DARK, customSubtitle = "s"
+        body = CaptureBody.XPAN, frameStyle = FrameStyle.LEICA_FILM_DARK, customSubtitle = "s", ultraHdr = true
     )
 
     @Test

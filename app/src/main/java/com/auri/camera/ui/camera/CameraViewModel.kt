@@ -12,6 +12,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.withContext
+import com.auri.camera.engine.UltraHdr
+import com.auri.camera.CrashReport
 import com.auri.camera.AuriApplication
 import com.auri.camera.aperture.ApertureEngine
 import com.auri.camera.aperture.ApertureParams
@@ -30,6 +33,7 @@ import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.ColorAdjust
 import com.auri.camera.model.LeicaGlobalStyle
+import com.auri.camera.model.LightMode
 import com.auri.camera.model.LongExposureMode
 import com.auri.camera.model.ManualCamParams
 import com.auri.camera.model.NormalAlgo
@@ -129,7 +133,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         val look: List<Flow<Any?>> = listOf(
-            s.filterKey, s.filterStrength, s.leicaStyle, s.authenticLighting, s.body, s.frameStyle, s.autoFrame, s.showLunaLogo,
+            s.filterKey, s.filterStrength, s.leicaStyle, s.authenticLighting, s.ultraHdr, s.body, s.frameStyle, s.autoFrame, s.showLunaLogo,
             s.customDeviceName, s.customSubtitle, s.masterLensLabel, aperture.params, catalog.version,
             snapshotFlow { Triple(mode, palette, adjust) }
         )
@@ -169,7 +173,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         tryNpuLater()
         if (!lookedForUpdate) {
             lookedForUpdate = true
-            viewModelScope.launch { lookForUpdate() }
+            viewModelScope.launch {
+                lookForCrash()
+                lookForUpdate()
+            }
         }
         if (auri.cameraScreen !== this) {
             auri.cameraScreen = this
@@ -191,13 +198,37 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    class Report(val text: String, val isCrash: Boolean)
+
+    /** Shown for the user to share or not. */
+    var report by mutableStateOf<Report?>(null)
+        private set
+
+    private suspend fun lookForCrash() {
+        if (isLocked) return
+        val crash = withContext(Dispatchers.IO) { CrashReport.pending(auri) } ?: return
+        // The report also names the lenses, which are known once the camera runs
+        delay(2_000)
+        while (page != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(500)
+        report = Report("$crash\n\n${engine.hardwareReport()}", true)
+    }
+
+    fun reportProblem() {
+        report = Report(engine.hardwareReport(), false)
+    }
+
+    fun closeReport() {
+        if (report?.isCrash == true) viewModelScope.launch(Dispatchers.IO) { CrashReport.clear(auri) }
+        report = null
+    }
+
     private var lookedForUpdate = false
 
     /** Once per start. The user hears about it before the first time, in the tour or here. */
     private suspend fun lookForUpdate() {
         suspend fun idle() {
             delay(3_000)
-            while (page != null || sheet != null || toast != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(1_000)
+            while (report != null || page != null || sheet != null || toast != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(1_000)
         }
         if (isLocked) return
         idle()
@@ -297,7 +328,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             authenticLighting = s.authenticLighting.value, palette = palette, adjust = adjust,
             aperture = if (isPhoto) aperture.params.value else ApertureParams(), body = s.body.value, frameStyle = s.frameStyle.value,
             autoFrame = s.autoFrame.value, showLunaBadge = s.showLunaLogo.value, lunaBadgeText = "IRO.${mode.lunaBadgeSuffix}",
-            customDeviceName = s.customDeviceName.value, customSubtitle = s.customSubtitle.value, masterLensName = s.masterLensLabel.value
+            customDeviceName = s.customDeviceName.value, customSubtitle = s.customSubtitle.value, masterLensName = s.masterLensLabel.value,
+            ultraHdr = s.ultraHdr.value
         )
     }
 
@@ -357,11 +389,22 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         show("Leica Style: ${next.label}")
     }
 
-    fun toggleLight() {
+    /** Off, Authentic Lighting, Ultra HDR, off. Ultra HDR needs Android 14. */
+    fun nextLight() {
         sounds.tick()
-        val on = !s.authenticLighting.value
-        s.setAuthenticLighting(on)
-        show(if (on) "Authentic Lighting: ON (HDR off)" else "Authentic Lighting: OFF")
+        val next = when (s.light) {
+            LightMode.OFF -> LightMode.AUTHENTIC
+            LightMode.AUTHENTIC -> if (UltraHdr.isSupported) LightMode.ULTRA_HDR else LightMode.OFF
+            LightMode.ULTRA_HDR -> LightMode.OFF
+        }
+        s.setLight(next)
+        show(
+            when (next) {
+                LightMode.OFF -> "Light: Standard"
+                LightMode.AUTHENTIC -> "Authentic Lighting: keeps natural light and shadow"
+                LightMode.ULTRA_HDR -> "Ultra HDR: highlights glow in your gallery on HDR screens"
+            }
+        )
     }
 
     fun change(m: ManualCamParams) {

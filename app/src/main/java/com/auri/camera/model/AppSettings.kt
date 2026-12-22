@@ -53,6 +53,9 @@ class AppSettings(
     private val _authenticLighting: MutableStateFlow<Boolean>
     val authenticLighting: StateFlow<Boolean> get() = _authenticLighting.asStateFlow()
 
+    private val _ultraHdr: MutableStateFlow<Boolean>
+    val ultraHdr: StateFlow<Boolean> get() = _ultraHdr.asStateFlow()
+
     private val _pinnedFavorites: MutableStateFlow<List<String>>
     val pinnedFavorites: StateFlow<List<String>> get() = _pinnedFavorites.asStateFlow()
 
@@ -156,6 +159,7 @@ class AppSettings(
             LeicaGlobalStyle.fromRawValue(prefs.getInt(KEY_LEICA_STYLE, 0)) ?: LeicaGlobalStyle.OFF
         )
         _authenticLighting = MutableStateFlow(prefs.getBoolean(KEY_AUTHENTIC_LIGHTING, false))
+        _ultraHdr = MutableStateFlow(prefs.getBoolean(KEY_ULTRA_HDR, false))
 
         val savedFavs = readStringList(prefs, KEY_PINNED_TOP5)
         _pinnedFavorites = MutableStateFlow(
@@ -268,9 +272,12 @@ class AppSettings(
         prefs.edit().putInt(KEY_LEICA_STYLE, value.rawValue).apply()
     }
 
-    fun setAuthenticLighting(value: Boolean) {
-        _authenticLighting.value = value
-        prefs.edit().putBoolean(KEY_AUTHENTIC_LIGHTING, value).apply()
+    val light: LightMode get() = LightMode.of(_authenticLighting.value, _ultraHdr.value)
+
+    fun setLight(value: LightMode) {
+        _authenticLighting.value = value == LightMode.AUTHENTIC
+        _ultraHdr.value = value == LightMode.ULTRA_HDR
+        prefs.edit().putBoolean(KEY_AUTHENTIC_LIGHTING, _authenticLighting.value).putBoolean(KEY_ULTRA_HDR, _ultraHdr.value).apply()
     }
 
     fun setPinnedFavorites(value: List<String>) {
@@ -490,6 +497,7 @@ fun setHasCompletedTour(value: Boolean) {
         const val KEY_FILTER_STR = "filter_str"
         const val KEY_LEICA_STYLE = "leica_style"
         const val KEY_AUTHENTIC_LIGHTING = "authentic_lighting"
+        const val KEY_ULTRA_HDR = "ultra_hdr"
         const val KEY_PINNED_TOP5 = "pinned_top5_v15"
         const val KEY_FRAME_STYLE = "frame_style"
         const val KEY_AUTO_FRAME = "auto_frame"

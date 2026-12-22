@@ -550,6 +550,15 @@ data class FilterEntry(
 
 // MARK: - App Render Parameters
 
+/** The three states of the LIGHT button. */
+enum class LightMode(val label: String) {
+    OFF("Off"), AUTHENTIC("Authentic"), ULTRA_HDR("Ultra HDR");
+
+    companion object {
+        fun of(authentic: Boolean, ultraHdr: Boolean) = if (authentic) AUTHENTIC else if (ultraHdr) ULTRA_HDR else OFF
+    }
+}
+
 data class RenderParams(
     val filterKey: String = "original",
     val filterStrength: Double = 1.0,
@@ -573,8 +582,14 @@ data class RenderParams(
     val lunaBadgeText: String = "IRO.",
     val customDeviceName: String = "",
     val customSubtitle: String = "",
-    val masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH."
-)
+    val masterLensName: String = "SUMMILUX-M 1:1.4/35 ASPH.",
+    /** Highlights that shine on HDR screens. Instead of [authenticLighting], never with it. */
+    val ultraHdr: Boolean = false
+) {
+    val light: LightMode get() = LightMode.of(authenticLighting, ultraHdr)
+
+    fun withLight(mode: LightMode) = copy(authenticLighting = mode == LightMode.AUTHENTIC, ultraHdr = mode == LightMode.ULTRA_HDR)
+}
 
 // MARK: - Media Asset Loader
 

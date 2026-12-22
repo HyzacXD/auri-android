@@ -29,7 +29,8 @@ data class SavedPhoto(
  * Saves photos to `Pictures/Auri` (`saveToPhotos` / `saveDngToPhotos` in `ImagePipeline.swift`).
  *
  * Android has no paired RAW+JPEG asset, so the DNG is a second file with the same base name. The JPEG is upright and
- * never carries the gain map of the original: it would no longer fit the rotated, cropped or graded picture.
+ * never carries the gain map of the original: it would no longer fit the rotated, cropped or graded picture. With
+ * `ultraHdr` it keeps the one that [com.auri.camera.engine.UltraHdr] made for exactly this picture.
  */
 object MediaExport {
     const val RELATIVE_PATH = "Pictures/Auri"
@@ -54,12 +55,13 @@ object MediaExport {
         image: Bitmap,
         exif: ExifMetadata,
         filterName: String,
-        rawDng: ByteArray? = null
+        rawDng: ByteArray? = null,
+        ultraHdr: Boolean = false
     ): SavedPhoto = withContext(Dispatchers.IO) {
         val base = newBaseName()
         val temp = File.createTempFile("export", ".jpg", context.cacheDir)
         try {
-            writeJpeg(temp, image, exif, filterName)
+            writeJpeg(temp, image, exif, filterName, ultraHdr)
             val taken = System.currentTimeMillis()
             val jpeg = insert(context.contentResolver, "$base.jpg", JPEG_MIME, taken) { out ->
                 temp.inputStream().use { it.copyTo(out) }
@@ -85,9 +87,9 @@ object MediaExport {
 
     /** Encodes [image] upright with all metadata of [exif]. */
     @Throws(IOException::class)
-    fun writeJpeg(file: File, image: Bitmap, exif: ExifMetadata, filterName: String) {
+    fun writeJpeg(file: File, image: Bitmap, exif: ExifMetadata, filterName: String, ultraHdr: Boolean = false) {
         // Bitmap.compress would write an Ultra HDR file for a bitmap that still has a gain map
-        if (Build.VERSION.SDK_INT >= 34 && image.hasGainmap()) image.gainmap = null
+        if (!ultraHdr && Build.VERSION.SDK_INT >= 34 && image.hasGainmap()) image.gainmap = null
         val encoded = file.outputStream().use { image.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
         if (!encoded) throw IOException("JPEG encoder error")
         val target = ExifInterface(file)

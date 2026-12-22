@@ -53,7 +53,9 @@ import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.ColorAdjust
 import com.auri.camera.model.FilterEntry
 import com.auri.camera.model.FrameStyle
+import com.auri.camera.engine.UltraHdr
 import com.auri.camera.model.LeicaGlobalStyle
+import com.auri.camera.model.LightMode
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.ApertureControls
 import com.auri.camera.ui.common.AuriSlider
@@ -170,7 +172,11 @@ private fun LightPanel(editor: LabEditor) = Column(Modifier.fillMaxSize().vertic
             s.label, p.leicaStyle == s, Modifier.weight(1f), 11.5.sp, XPanTheme.leicaRed, Color.White, white(0.6f), horizontal = 4.dp
         ) { editor.edit { it.copy(leicaStyle = s) } }
     }
-    ToggleRow("Authentic Lighting", p.authenticLighting) { on -> editor.edit { it.copy(authenticLighting = on) } }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (m in LightMode.entries) if (m != LightMode.ULTRA_HDR || UltraHdr.isSupported) Pill(
+            if (m == LightMode.OFF) "Standard Light" else m.label, p.light == m, Modifier.weight(1f), 11.5.sp, XPanTheme.amber, Color.Black, white(0.6f), horizontal = 4.dp
+        ) { editor.edit { it.withLight(m) } }
+    }
     PalettePad(p.palette, Modifier.fillMaxWidth().height(165.dp)) { v -> editor.edit { it.copy(palette = v) } }
 }
 

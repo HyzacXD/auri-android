@@ -58,7 +58,7 @@
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:showWhenLocked="true"
-            android:taskAffinity="com.xpanleica.camera.secure"
+            android:taskAffinity="com.auri.camera.secure"
             android:theme="@style/Theme.Auri">
             <intent-filter>
                 <action android:name="android.media.action.STILL_IMAGE_CAMERA_SECURE" />

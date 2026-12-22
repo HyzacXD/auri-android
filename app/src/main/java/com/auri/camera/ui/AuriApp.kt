@@ -89,7 +89,7 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
             "CAMERA" -> CameraScreen(vm)
             Page.SETTINGS.name -> SettingsScreen(
                 vm.settings, vm.library, vm.engine::hardwareReport, { vm.open(Page.FRAMES) },
-                vm::replayIntro, vm::closePage, vm.update
+                vm::replayIntro, vm::closePage, vm.update, vm::reportProblem
             )
             Page.FRAMES.name -> {
                 val last by vm.engine.lastPhoto.collectAsStateWithLifecycle()
@@ -107,6 +107,7 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
         }
     }
     PresetDialog(vm)
+    ReportDialog(vm)
     // The toast belongs to the camera screen
     if (page != null) Message("Import .cube LUT", vm.importResult) { vm.importResult = null } else vm.importResult = null
 }

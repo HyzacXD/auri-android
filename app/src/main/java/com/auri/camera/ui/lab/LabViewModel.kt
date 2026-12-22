@@ -149,7 +149,8 @@ class LabViewModel(private val app: Application) : AndroidViewModel(app) {
             filterKey = s.filterKey.value, filterStrength = s.filterStrength.value, leicaStyle = s.leicaStyle.value,
             authenticLighting = s.authenticLighting.value, body = s.body.value,
             frameStyle = if (s.autoFrame.value) s.frameStyle.value else com.auri.camera.model.FrameStyle.NONE,
-            customDeviceName = s.customDeviceName.value, customSubtitle = s.customSubtitle.value, masterLensName = s.masterLensLabel.value
+            customDeviceName = s.customDeviceName.value, customSubtitle = s.customSubtitle.value, masterLensName = s.masterLensLabel.value,
+            ultraHdr = s.ultraHdr.value
         )
     }
 }

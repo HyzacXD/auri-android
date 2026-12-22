@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.os.Build
 import com.auri.camera.aperture.ApertureEngine
 import com.auri.camera.catalog.LutCatalog
 import com.auri.camera.frame.FrameRenderer
@@ -750,6 +751,8 @@ class ImagePipeline internal constructor(
     }
 
     private fun finishPhoto(graded: Bitmap, params: RenderParams, exif: ExifMetadata, applyFrame: Boolean): Bitmap {
+        val shine = if (params.ultraHdr && Build.VERSION.SDK_INT >= 34) UltraHdr.highlights(graded) else null
+        var place = Rect(0, 0, graded.width, graded.height)
         var out = graded
         if (params.showLunaBadge) out = frames.drawLunaCornerBadge(out, params.lunaBadgeText)
         if (applyFrame && params.frameStyle != FrameStyle.NONE) {
@@ -759,11 +762,13 @@ class ImagePipeline internal constructor(
                 exif = exif,
                 customDeviceName = params.customDeviceName,
                 customSubtitle = params.customSubtitle,
-                masterLensName = params.masterLensName
+                masterLensName = params.masterLensName,
+                onPlaced = { place = it }
             )
             if (framed !== out) out.recycle()
             out = framed
         }
+        if (shine != null && Build.VERSION.SDK_INT >= 34) out.gainmap = UltraHdr.gainmap(shine, out.width, out.height, place)
         return out
     }
 
