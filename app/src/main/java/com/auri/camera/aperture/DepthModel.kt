@@ -39,15 +39,17 @@ internal class NpuDepthModel(private val context: Context, private val other: De
 
     @Synchronized
     override fun predict(argb: IntArray, width: Int, height: Int): ApertureDepthMap {
+        val start = System.nanoTime()
+        fun done(runner: String) = Npu.used(context, NpuNetwork.DEPTH, runner, (System.nanoTime() - start) / 1_000_000, keep = false)
         if (width == ApertureDepthEstimator.INPUT_WIDTH && height == ApertureDepthEstimator.INPUT_HEIGHT) session()?.let { npu ->
             val x = FloatArray(argb.size * 3)
             for (i in argb.indices) for (c in 0..2) x[3 * i + c] = ((argb[i] shr (16 - 8 * c) and 255) / 255f - MEAN[c]) / DEVIATION[c]
             val out = npu.run(x)
-            if (out != null && out.size == argb.size && out.all { it.isFinite() }) return ApertureDepthMap(width, height, out)
+            if (out != null && out.size == argb.size && out.all { it.isFinite() }) return ApertureDepthMap(width, height, out).also { done("NPU") }
             if (out != null) npu.reject("no depth in the result")
             this.npu = null
         }
-        return other.predict(argb, width, height)
+        return other.predict(argb, width, height).also { done("processor") }
     }
 
     private companion object {

@@ -149,6 +149,33 @@ class ApertureEngineInstrumentedTest {
         compare("person", render(engine(), f12)!!, reference(f12), 2.0)
     }
 
+    /** The network draws edges several texels wide and beside the real ones; a bright subject must not fray into the dark for that. */
+    @Test
+    fun softDepthEdgesLeaveNoGlow() {
+        val size = 1200
+        val edge = 600
+        val soft = object : DepthModel {
+            override fun warmUp() = Unit
+            override fun predict(argb: IntArray, width: Int, height: Int) = ApertureDepthMap(width, height, FloatArray(width * height) {
+                // 5 texels wide, its middle 1.5 texels inside the subject; a strip at the top gives the full range
+                if (it / width < 8) 1f else .1f + .45f * (((it / width + .5f) - (edge.toFloat() / size * height + 1.5f)) / 5 + .5f).coerceIn(0f, 1f)
+            })
+        }
+        val e = engine(ApertureDepthEstimator(soft, { _, _, _ -> null }, { _, _ -> null }, { clock }, direct))
+        val picture = Img(size, size).each { _, y, o -> for (c in 0..2) o[c] = if (y < edge) .08 else .92 }
+        val out = gpu.run {
+            uploadFloats(size, size, picture.px).use { s ->
+                e.apply(this, s, params(ApertureParams(fStop = 1.4, focusX = .5, focusY = .8, starburst = 0.0)), 50f, false)!!
+                    .use { Img(size, size, downloadFloats(it)) }
+            }
+        }
+        val glow = (edge - 40 until edge - 6).maxOf { y -> (400..800 step 7).maxOf { out.read(it, y, 1) } }
+        val dim = (edge + 6 until edge + 40).minOf { y -> (400..800 step 7).minOf { out.read(it, y, 1) } }
+        Log.i("AuriAperture", "[TEST] beside a soft edge: dark up to $glow, bright from $dim")
+        assertTrue("glow $glow", glow < .12f)
+        assertTrue("frayed to $dim", dim > .86f)
+    }
+
     @Test
     fun offAndSharpLeaveThePictureAlone() {
         val e = engine()

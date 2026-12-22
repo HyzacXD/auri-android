@@ -93,7 +93,8 @@ class NpuModelsInstrumentedTest {
     fun phoneWithoutNpuKeepsItsWay() {
         assertNull(NpuVendor.of(context))
         for (n in NpuNetwork.entries) assertNull(Npu.open(context, n))
-        assertTrue(Npu.report(context).startsWith("NPU: not used"))
+        val report = Npu.report(context)
+        assertTrue(report, "no usable NPU driver" in report && "Night AI: runs on " in report && "Depth: runs on processor" in report)
         NpuTrialService.startIfNeeded(context)
         for (n in NpuNetwork.entries) assertEquals(GpuTrial.Verdict.UNKNOWN, Npu.trial(context, n).verdict)
     }

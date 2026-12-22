@@ -46,14 +46,7 @@ float luma(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-// Invertible highlight expansion f(m) = m (1 + k m^4) on the largest channel. Invertible matters: a uniformly
-// clipped sky must come back as exactly the same white after blurring.
-vec3 expand(vec3 c, float k) {
-    float m = min(max3(c), 1.6);
-    float m2 = m * m;
-    return c * (1.0 + k * m2 * m2);
-}
-
+// Undoes the highlight expansion of ap_prepare
 vec3 compress(vec3 c, float k) {
     float y = max3(c);
     if (y <= 1.0e-5) {
@@ -74,6 +67,24 @@ float hash(vec2 p) {
     return fract((q.x + q.y) * q.z);
 }
 
+// The blur layer has half the photo's size, so its outline of the subject is a staircase; this rounds the steps off.
+// Texels without blur hold the subject and must not lend their colour.
+vec4 blurredAt(vec2 uv) {
+    vec2 px = 1.1 / vec2(textureSize(uBlurred, 0));
+    vec3 c = vec3(0.0);
+    float a = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec4 t = textureLod(uBlurred, uv + vec2(float(i), float(j)) * px, 0.0);
+            float w = (i == 0 ? 0.5 : 0.25) * (j == 0 ? 0.5 : 0.25);
+            float b = clamp(t.w, 0.0, 1.0) * w;
+            c += t.rgb * b;
+            a += b;
+        }
+    }
+    return vec4(c / max(a, 1.0e-5), a);
+}
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     ivec2 isize = imageSize(uOut);
@@ -85,11 +96,11 @@ void main() {
     vec2 uv = (at + 0.5) / uFullSize;
     vec3 g = texelFetch(uSrc, gid, 0).rgb;
     if (uHasBokeh != 0) {
-        vec4 b = textureLod(uBlurred, uv, 0.0);
-        float a = clamp(b.w, 0.0, 1.0);
+        vec4 b = blurredAt(uv);
+        float a = b.w;
         if (a > 0.002) {
-            vec3 sharp = expand(toLinear(g), uHighlight);
-            vec3 c = toGamma(min(compress(mix(sharp, b.rgb, a), uHighlight), vec3(1.0)));
+            // Joined as seen, not as light: there a bright subject would win every shared pixel and the steps would stay
+            vec3 c = mix(g, toGamma(min(compress(b.rgb, uHighlight), vec3(1.0))), a);
             if (uGrain > 0.0) {
                 vec2 q = at + uSeed;
                 float n = hash(q) + hash(q + 71.7) + hash(q + 153.1) - 1.5;

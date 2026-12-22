@@ -54,7 +54,11 @@ class Img(val w: Int, val h: Int, val px: FloatArray = FloatArray(w * h * 4)) {
     }
 }
 
-/** The Metal kernels of `ApertureShaders.swift` in double precision, written from the Swift file and not from the GLSL. */
+/**
+ * The Metal kernels of `ApertureShaders.swift` in double precision, written from the Swift file and not from the GLSL.
+ * Exception: the outline of the subject (`steady`, the settled distance, `l0` from `raw`, the join in [composite]),
+ * which Android handles differently.
+ */
 object ApertureReference {
     private const val K = 9.0
 
@@ -94,7 +98,17 @@ object ApertureReference {
             for (j in 0..2) for (i in 0..2) for (c in 0..2) o[c] += src.at((x + (i + .5) / 3) / d.width, (y + (j + .5) / 3) / d.height, c) / 9
             o[3] = d.values[y * d.width + x].toDouble()
         }
-        val l0 = Img(w, h).each { x, y, o ->
+        val steady = Img(d.width, d.height).each { x, y, o ->
+            fun relief(r: Int): Double {
+                var lo = Double.MAX_VALUE
+                var hi = -Double.MAX_VALUE
+                for (j in -r..r) for (i in -r..r) guide.read(x + i, y + j, 3).toDouble().let { lo = min(lo, it); hi = max(hi, it) }
+                return hi - lo
+            }
+            o[0] = 1 / (1 + (relief(1) / .025).pow(4))
+            o[1] = relief(4)
+        }
+        val raw = Img(w, h).each { x, y, o ->
             val u = (x + .5) / w
             val v = (y + .5) / h
             val g = DoubleArray(3) { src.at(u, v, it) }
@@ -112,6 +126,32 @@ object ApertureReference {
                 ws += q
             }
             var disp = sum / ws
+            val edge = step(.04, .09, steady.read(bx, by, 1).toDouble())
+            if (edge > 0) {
+                val cx = floor(gx).toInt()
+                val cy = floor(gy).toInt()
+                val corners = listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).map { (i, j) -> guide.read(cx + i, cy + j, 3).toDouble() }
+                val fx = gx - cx
+                val fy = gy - cy
+                val smooth = (corners[0] * (1 - fx) + corners[1] * fx) * (1 - fy) + (corners[2] * (1 - fx) + corners[3] * fx) * fy
+                val own = (smooth + corners.max()) / 2
+                var settled = disp
+                for (turn in 0..2) {
+                    var a = 0.0
+                    var n = 0.0
+                    for (j in -4..4) for (i in -4..4) {
+                        val t = guide.read(bx + i, by + j, 3).toDouble()
+                        val p2 = (bx + i - gx).pow(2) + (by + j - gy).pow(2)
+                        val c2 = (0..2).sumOf { (guide.read(bx + i, by + j, it) - g[it]).pow(2) }
+                        var q = (exp(-c2 * 70) + .06 * exp(-((t - own) / .1).pow(2)) + 1e-5) * exp(-p2 * .12) * (steady.read(bx + i, by + j, 0) + 1e-3)
+                        if (turn > 0) q *= exp(-((t - settled) / .05).pow(2)) + 1e-4
+                        a += t * q
+                        n += q
+                    }
+                    settled = a / max(n, 1e-12)
+                }
+                disp = disp * (1 - edge) + settled * edge
+            }
             b.matte?.let {
                 val m = it.at(u, v, 0) * (1 - step(.34, .50, abs(disp - b.focus)))
                 val t = step(.35, .75, m)
@@ -123,6 +163,22 @@ object ApertureReference {
             val e = b.focus - disp
             val a = ((abs(e) - .08) / .5).coerceIn(0.0, 1.0) * b.maxRadius
             o[3] = if (e >= 0) a else -a * .75
+        }
+        val l0 = Img(w, h).each { x, y, o ->
+            for (c in 0..3) o[c] = raw.read(x, y, c).toDouble()
+            if (o[3] <= 1) return@each
+            val limit = o[3] - max(1.0, o[3] * .25)
+            var ax = 0.0
+            var ay = 0.0
+            for (j in -2..2) for (i in -2..2) if (raw.read(x + i, y + j, 3) < limit) {
+                ax -= i
+                ay -= j
+            }
+            val length = sqrt(ax * ax + ay * ay)
+            if (length == 0.0) return@each
+            val found = (2..5).map { x + floor(ax / length * it + .5).toInt() to y + floor(ay / length * it + .5).toInt() }
+                .filter { (i, j) -> raw.read(i, j, 3) >= limit }
+            if (found.isNotEmpty()) for (c in 0..2) o[c] = found.sumOf { (i, j) -> raw.read(i, j, c).toDouble() } / found.size
         }
         fun reduce(s: Img) = Img((s.w + 1) / 2, (s.h + 1) / 2).each { x, y, o ->
             var ref = s.read(x * 2, y * 2, 3)
@@ -189,7 +245,7 @@ object ApertureReference {
                 val u = (x + .5 + ox) / w
                 val v = (y + .5 + oy) / h
                 if (u < 0 || v < 0 || u > 1 || v > 1) continue
-                level.at(u, v, s)
+                for (c in 0..3) s[c] = level.read((u * level.w).toInt(), (v * level.h).toInt(), c).toDouble()
                 val cq = s[3]
                 val isFore = step(.75, 2.0, -cq)
                 if (isFore > 0) {
@@ -276,17 +332,23 @@ object ApertureReference {
         val u = (x + .5) / src.w
         val v = (y + .5) / src.h
         var g = DoubleArray(3) { src.read(x, y, it).toDouble() }
-        val a = blurred?.at(u, v, 3)?.coerceIn(0.0, 1.0) ?: 0.0
+        var a = 0.0
+        val soft = DoubleArray(3)
+        if (blurred != null) for (j in -1..1) for (i in -1..1) {
+            val s = DoubleArray(4)
+            blurred.at(u + i * 1.1 / blurred.w, v + j * 1.1 / blurred.h, s)
+            val q = s[3].coerceIn(0.0, 1.0) * (if (i == 0) .5 else .25) * (if (j == 0) .5 else .25)
+            for (c in 0..2) soft[c] += s[c] * q
+            a += q
+        }
         if (a > .002) {
-            val l = DoubleArray(3) { lin(g[it]) }
-            val k = 1 + K * min(l.max(), 1.6).pow(4)
-            val mixed = DoubleArray(3) { l[it] * k * (1 - a) + blurred!!.at(u, v, it) * a }
+            val mixed = DoubleArray(3) { soft[it] / a }
             val top = mixed.max()
             // Inverse of m (1 + k m^4) by bisection
             var lo = 0.0
             var hi = top
             repeat(60) { ((lo + hi) / 2).let { m -> if (m * (1 + K * m.pow(4)) > top) hi = m else lo = m } }
-            val c = DoubleArray(3) { gam(min(1.0, if (top > 1e-5) mixed[it] * lo / top else mixed[it])) }
+            val c = DoubleArray(3) { g[it] * (1 - a) + gam(min(1.0, if (top > 1e-5) mixed[it] * lo / top else mixed[it])) * a }
             val n = hash(x + seed, y + seed) + hash(x + seed + 71.7f, y + seed + 71.7f) + hash(x + seed + 153.1f, y + seed + 153.1f) - 1.5
             val l1 = c[0] * .2126 + c[1] * .7152 + c[2] * .0722
             g = DoubleArray(3) { c[it] + n * 2 * grain * a * (.35 + .65 * (1 - l1)) * step(0.0, .06, l1) }

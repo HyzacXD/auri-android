@@ -198,13 +198,16 @@ class ApertureEngine(
             val depth = gpu.uploadFloats(d.width, d.height, d.values, Fmt.R32F).also { held.add(it) }
             val matte = scene.people?.let { upload(gpu, it) }?.also { held.add(it) }
             val guide = image(d.width, d.height)
+            val steady = image(d.width, d.height)
+            val prepared = image(w, h)
             val l0 = image(w, h)
             val l1 = image((l0.width + 1) / 2, (l0.height + 1) / 2)
             val l2 = image((l1.width + 1) / 2, (l1.height + 1) / 2)
             val t0 = image((w + 15) / 16, (h + 15) / 16)
             val t1 = image(t0.width, t0.height)
             run("ap_guide.comp", guide, src, depth)
-            gpu.dispatch("ap_prepare.comp", listOf(l0), listOf(src, guide, matte ?: black, lights)) {
+            run("ap_steady.comp", steady, guide)
+            gpu.dispatch("ap_prepare.comp", listOf(prepared), listOf(src, guide, matte ?: black, lights, steady)) {
                 float("uMaxRadius", optics.blurFraction.toFloat() * max(w, h))
                 float("uFocus", scene.focus)
                 float("uDeadZone", 0.08f)
@@ -213,6 +216,7 @@ class ApertureEngine(
                 float("uHighlight", HIGHLIGHT)
             }
             gpu.barrier()
+            run("ap_clean.comp", l0, prepared)
             run("ap_reduce.comp", l1, l0)
             run("ap_reduce.comp", l2, l1)
             run("ap_tiles.comp", t0, l2)

@@ -1,0 +1,35 @@
+#version 310 es
+// How far each depth texel can be trusted. The network draws edges a few texels wide, with distances in between that
+// nothing in the scene has. x = 1 on a surface, about 0 on such a slope; y = relief around it, 0 = nothing to settle.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uGuide;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = imageSize(uOut);
+    if (gid.x >= isize.x || gid.y >= isize.y) {
+        return;
+    }
+
+    vec2 close = vec2(1.0e4, -1.0e4);
+    vec2 wide = close;
+    for (int j = -4; j <= 4; ++j) {
+        for (int i = -4; i <= 4; ++i) {
+            float d = texelFetch(uGuide, clamp(gid + ivec2(i, j), ivec2(0), isize - 1), 0).w;
+            wide = vec2(min(wide.x, d), max(wide.y, d));
+            if (max(abs(i), abs(j)) <= 1) {
+                close = vec2(min(close.x, d), max(close.y, d));
+            }
+        }
+    }
+    float slope = (close.y - close.x) / 0.025;
+    slope *= slope;
+    imageStore(uOut, gid, vec4(1.0 / (1.0 + slope * slope), wide.y - wide.x, 0.0, 0.0));
+}

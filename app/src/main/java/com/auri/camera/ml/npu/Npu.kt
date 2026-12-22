@@ -219,20 +219,51 @@ internal object Npu {
         }
     }
 
-    /** For the settings: what runs where, and why. */
-    fun report(context: Context): String {
-        if (!isPresent(context)) return "NPU: not used on this phone (${chip()})"
-        return "NPU: ${chip()}" + NpuNetwork.entries.joinToString("") { network ->
-            val route = chosen(context, network)
-            val state = when {
-                route != null -> "on NPU through ${route.label}"
-                routes(context, network).isEmpty() -> "not supported on this chip's NPU"
-                untried(context, network) != null -> "not tested yet"
-                else -> "not on NPU"
-            }
-            val why = runCatching { note(context, network).readText() }.getOrNull()
-            "\n  ${network.label}: $state" + if (why == null) "" else " · $why"
-        } + if (NpuNetwork.entries.any { UNFINISHED in runCatching { note(context, it).readText() }.getOrDefault("") })
-            TrialEnd.describe(context)?.let { "\n  Last trial ended: $it" }.orEmpty() else ""
+    /** For the settings: what runs where, and why. Meant for finding faults, so it says more than it has to. */
+    fun report(context: Context): String = buildString {
+        append("NPU: ${chip()}").append(if (isPresent(context)) "" else " (no usable NPU driver)")
+        for (network in NpuNetwork.entries) append("\n").append(report(context, network))
+        if (NpuNetwork.entries.any { UNFINISHED in remarkOn(context, it).orEmpty() }) {
+            TrialEnd.describe(context)?.let { append("\nLast NPU trial ended: $it") }
+        }
     }
+
+    private fun report(context: Context, network: NpuNetwork): String {
+        val route = chosen(context, network)
+        val gpu = if (network == NpuNetwork.NIGHT) NightNeuralDenoiser.gpuReport(context) else null
+        val runsOn = when {
+            // The night network may still prefer a GPU that was measured faster
+            route != null -> "NPU through ${route.label}"
+            gpu?.isUsed == true -> "GPU"
+            gpu != null && !gpu.isTested -> "GPU if it passes its test at the first Night photo, otherwise processor"
+            else -> "processor (ONNX Runtime)"
+        }
+        val npu = when {
+            route != null -> "in use"
+            routes(context, network).isEmpty() -> "not possible on this phone"
+            untried(context, network) != null -> "not tested yet, starts by itself while the camera is open"
+            else -> "tested and not used"
+        }
+        return buildString {
+            append("${network.label}: runs on $runsOn")
+            append("\n  NPU: $npu").append(remarkOn(context, network)?.let { " · $it" }.orEmpty())
+            append("\n  GPU: ").append(gpu?.text ?: "no version of this network for it")
+            append("\n  Last used: ").append(lastUse(context, network) ?: "not yet")
+        }
+    }
+
+    private fun remarkOn(context: Context, network: NpuNetwork) = runCatching { note(context, network).readText() }.getOrNull()
+
+    private val uses = java.util.concurrent.ConcurrentHashMap<NpuNetwork, String>()
+    private fun usePrefs(context: Context) = context.getSharedPreferences("auri_uses", Context.MODE_PRIVATE)
+
+    /** Notes for the report what a real picture ran on. [keep]: also after a restart; not for the viewfinder's many runs. */
+    fun used(context: Context, network: NpuNetwork, runner: String, millis: Long, keep: Boolean) {
+        val time = java.text.SimpleDateFormat("d MMM HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val text = "$runner, $millis ms, $time"
+        uses[network] = text
+        if (keep) usePrefs(context).edit().putString(network.name, text).apply()
+    }
+
+    private fun lastUse(context: Context, network: NpuNetwork) = uses[network] ?: usePrefs(context).getString(network.name, null)
 }

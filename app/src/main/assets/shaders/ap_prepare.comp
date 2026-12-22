@@ -11,6 +11,7 @@ layout(binding = 0) uniform highp sampler2D uSrc;
 layout(binding = 1) uniform highp sampler2D uGuide;
 layout(binding = 2) uniform highp sampler2D uPerson;
 layout(binding = 3) uniform highp sampler2D uLights;
+layout(binding = 4) uniform highp sampler2D uSteady;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
 uniform float uMaxRadius;   // px of this buffer
@@ -46,6 +47,45 @@ float blurRadius(float disparity) {
     float d = uFocus - disparity;
     float a = clamp((abs(d) - uDeadZone) / uFullAt, 0.0, 1.0) * uMaxRadius;
     return d >= 0.0 ? a : -a * 0.75;
+}
+
+// Distance of a pixel near a depth edge, from trusted texels of its own colour only. The second round keeps to the
+// surface the first one found: a mean of two surfaces would be a distance that does not exist.
+float settleEdge(vec3 g, vec2 gp, ivec2 last, float start) {
+    ivec2 base = ivec2(floor(gp + 0.5));
+    // Where the map itself puts the outline, in doubt on the near side: it decides for details too fine for the guide,
+    // such as a bright rim, whose colour matches nothing
+    ivec2 corner = ivec2(floor(gp));
+    vec2 part = gp - vec2(corner);
+    float d00 = texelFetch(uGuide, clamp(corner, ivec2(0), last), 0).w;
+    float d10 = texelFetch(uGuide, clamp(corner + ivec2(1, 0), ivec2(0), last), 0).w;
+    float d01 = texelFetch(uGuide, clamp(corner + ivec2(0, 1), ivec2(0), last), 0).w;
+    float d11 = texelFetch(uGuide, clamp(corner + ivec2(1, 1), ivec2(0), last), 0).w;
+    float own = mix(mix(mix(d00, d10, part.x), mix(d01, d11, part.x), part.y), max(max(d00, d10), max(d01, d11)), 0.5);
+    float d = start;
+    for (int turn = 0; turn < 3; ++turn) {
+        float sum = 0.0;
+        float wsum = 0.0;
+        for (int j = -4; j <= 4; ++j) {
+            for (int i = -4; i <= 4; ++i) {
+                ivec2 q = base + ivec2(i, j);
+                ivec2 at = clamp(q, ivec2(0), last);
+                vec4 t = texelFetch(uGuide, at, 0);
+                vec2 dp = vec2(q) - gp;
+                vec3 dc = t.rgb - g;
+                float off = (t.w - d) / 0.05;
+                float there = (t.w - own) / 0.1;
+                float w = (exp(-dot(dc, dc) * 70.0) + 0.06 * exp(-there * there) + 1.0e-5) * exp(-dot(dp, dp) * 0.12) * (texelFetch(uSteady, at, 0).r + 1.0e-3);
+                if (turn > 0) {
+                    w *= exp(-off * off) + 1.0e-4;
+                }
+                sum += t.w * w;
+                wsum += w;
+            }
+        }
+        d = sum / max(wsum, 1.0e-12);
+    }
+    return d;
 }
 
 void main() {
@@ -84,6 +124,10 @@ void main() {
         }
     }
     float disparity = sum / wsum;
+    float edge = smoothstep(0.04, 0.09, texelFetch(uSteady, clamp(base, ivec2(0), gs - 1), 0).g);
+    if (edge > 0.0) {
+        disparity = mix(disparity, settleEdge(g, gp, gs - 1, disparity), edge);
+    }
     float matte = textureLod(uPerson, uv, 0.0).r * uPersonLock;
     // Only people standing in the focal plane are locked sharp; others blur with their own distance
     matte *= 1.0 - smoothstep(0.34, 0.50, abs(disparity - uFocus));

@@ -34,6 +34,11 @@ float sprite(vec2 p, vec2 field, float soft) {
     return m;
 }
 
+vec4 nearest(highp sampler2D t, vec2 uv) {
+    ivec2 n = textureSize(t, 0);
+    return texelFetch(t, min(ivec2(uv * vec2(n)), n - 1), 0);
+}
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, uRowOffset);
     ivec2 isize = imageSize(uOut);
@@ -75,7 +80,7 @@ void main() {
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
             continue;
         }
-        vec4 s = lod < 0.5 ? textureLod(uL0, uv, 0.0) : (lod < 1.5 ? textureLod(uL1, uv, 0.0) : textureLod(uL2, uv, 0.0));
+        vec4 s = lod < 0.5 ? nearest(uL0, uv) : (lod < 1.5 ? nearest(uL1, uv) : nearest(uL2, uv));
         float cq = s.w;
         float isFore = smoothstep(0.75, 2.0, -cq);
         vec2 field = (uv - 0.5) * toIso;

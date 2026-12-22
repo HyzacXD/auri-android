@@ -75,7 +75,9 @@ internal class NightNeuralDenoiser(private val context: Context, private val eng
                 }
                 if (failed === onNpu) npu?.reject("wrong result in a photo") else if (failed !== cpu) trial.decide(GpuTrial.Verdict.REJECTED)
             }
-            Log.i(TAG, "night network: $lastRunner, ${SystemClock.elapsedRealtime() - start} ms")
+            val took = SystemClock.elapsedRealtime() - start
+            Log.i(TAG, "night network: $lastRunner, $took ms")
+            Npu.used(context, NpuNetwork.NIGHT, lastRunner, took, keep = true)
             return done
         } finally {
             npu?.close()
@@ -127,6 +129,8 @@ internal class NightNeuralDenoiser(private val context: Context, private val eng
                 }
             } ?: Float.POSITIVE_INFINITY
             Log.i(TAG, "GPU trial $verdict: error $error, $gpuTime ms, CPU $cpu ms")
+            val found = "GPU %.0f ms, processor %.0f ms, error %.2f of the limit".format(java.util.Locale.US, gpuTime, cpu, error / TOLERANCE)
+            context.getSharedPreferences("auri_gpu", Context.MODE_PRIVATE).edit().putString("night_found", found).apply()
             if (error < TOLERANCE) {
                 trial.decide(if (gpuTime < cpu * 0.9f) verdict else GpuTrial.Verdict.REJECTED, gpuTime)
                 trial.end()
@@ -200,8 +204,30 @@ internal class NightNeuralDenoiser(private val context: Context, private val eng
         null
     }
 
+    /** What the settings say about the GPU. */
+    class GpuReport(val isTested: Boolean, val isUsed: Boolean, val text: String)
+
     companion object {
         private const val TAG = "AuriNight"
+
+        /** From what the trial stored; needs no GPU. */
+        fun gpuReport(context: Context): GpuReport {
+            val prefs = context.getSharedPreferences("auri_gpu", Context.MODE_PRIVATE)
+            val parts = prefs.getString("night", null)?.split('|', limit = 4)
+            // An update of the app or the system asks again
+            val isCurrent = parts?.size == 4 && parts[3].endsWith("${Build.FINGERPRINT}, ${BuildConfig.VERSION_CODE}")
+            val verdict = if (isCurrent) GpuTrial.Verdict.entries.find { it.name == parts!![0] } else null
+            val hasDied = isCurrent && (parts!![1].toIntOrNull() ?: 0) >= GpuTrial.MAX_UNFINISHED
+            val driver = if (isCurrent) parts!![3].substringBefore(", ${Build.FINGERPRINT}") else ""
+            val found = prefs.getString("night_found", null)?.let { " · $it" }.orEmpty()
+            return when {
+                hasDied -> GpuReport(true, false, "not used, the app died while using it · $driver$found")
+                verdict == GpuTrial.Verdict.FAST -> GpuReport(true, true, "passed with 16-bit arithmetic · $driver$found")
+                verdict == GpuTrial.Verdict.EXACT -> GpuReport(true, true, "passed with 32-bit arithmetic · $driver$found")
+                verdict == GpuTrial.Verdict.REJECTED -> GpuReport(true, false, "tested and not used · $driver$found")
+                else -> GpuReport(false, false, "not tested yet, only needed when the NPU is not used")
+            }
+        }
         private const val TOLERANCE = 0.02f
         const val MODEL = "leica_engine/iro_night_denoise.onnx"
 

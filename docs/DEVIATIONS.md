@@ -24,7 +24,9 @@
 - Photos above 16 MP are analyzed at half size and composed in rows (`ApertureEngine.lens`).
 - The viewfinder reads depth input and light probe back one frame later instead of waiting for the GPU.
 - Faces and people come from ML Kit instead of Vision; `DEPTH16` takes the place of LiDAR.
-- Seen on real photos: at f/1.2 thin branches in front of a bright sky get a milky edge.
+- The subject's outline is settled differently from iOS, because white edges frayed and glowed: distances the network invents
+  between two surfaces are ignored (`ap_steady`, `settleEdge`), pixels on the outline lose the subject's light before they are
+  blurred (`ap_clean`), blur taps never mix two surfaces, and the half-size outline is rounded off (`ap_composite`).
 
 Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide on a smaller input for the viewfinder.
 
