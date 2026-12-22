@@ -136,6 +136,8 @@ class CameraEngine(
     private var maxResolution = false
     private var bringUpJob: Job? = null
     private var surface: Surface? = null
+    /** Cameras that did not work here, passed over where a lens has another way. */
+    private val refused = HashSet<String>()
     private var manual = ManualCamParams()
     private var base = Controls()
     /** Derives the settings of a special capture; `null` returns to the user's. */
@@ -279,6 +281,7 @@ class CameraEngine(
         var failure: Exception? = null
         for (r in target.routes) {
             val t = traits[r.camera.id] ?: continue
+            if (t.id in refused && r !== target.routes.last()) continue
             for (plan in plans(t)) {
                 if (link.isRunning && link.traits === t && link.plan == plan) {
                     running(target, r, t)
@@ -287,13 +290,15 @@ class CameraEngine(
                 try {
                     _status.update { it.copy(isRunning = false) }
                     if (link.traits?.id != t.id) link.close()
-                    link.open(t)
+                    openPatiently(t)
                     val old = surface
                     surface = live.open(plan.preview, t.info.sensorOrientation)
                     link.configure(plan, surface!!)
                     old?.release()
                     live.freeOld()
+                    val drawn = live.framesDrawn
                     running(target, r, t)
+                    if (PhoneQuirks.current.mayStayBlack) awaitPicture(t, drawn)
                     return
                 } catch (e: IOException) {
                     failure = e
@@ -302,6 +307,10 @@ class CameraEngine(
                 } catch (e: IllegalArgumentException) {
                     // A hidden id or a stream combination this phone does not have
                     failure = e
+                } catch (e: SecurityException) {
+                    // Kept for the maker's own app
+                    refused += t.id
+                    failure = e
                 }
                 Log.w(TAG, "camera ${t.id} with $plan: ${failure.message}")
             }
@@ -309,9 +318,35 @@ class CameraEngine(
         throw failure ?: IOException("No camera")
     }
 
+    /** Going on to the next plan while a camera is merely still closing would cost the RAW stream. */
+    private suspend fun openPatiently(t: CameraTraits) {
+        var retries = 0
+        while (true) {
+            val busy = try {
+                return link.open(t)
+            } catch (e: CameraBusyException) {
+                e
+            } catch (e: android.hardware.camera2.CameraAccessException) {
+                if (e.reason != android.hardware.camera2.CameraAccessException.CAMERA_IN_USE && e.reason != android.hardware.camera2.CameraAccessException.MAX_CAMERAS_IN_USE) throw e
+                e
+            }
+            if (retries == PhoneQuirks.current.busyRetries) throw busy
+            Log.i(TAG, "camera ${t.id} is busy, trying again")
+            delay(160L + 150 * retries++)
+        }
+    }
+
+    /** Throws when the running session shows nothing. */
+    private suspend fun awaitPicture(t: CameraTraits, drawn: Long) {
+        withTimeoutOrNull(FIRST_PICTURE) { while (live.framesDrawn == drawn) delay(30) } ?: run {
+            refused += t.id
+            throw IOException("Camera ${t.id} shows no picture")
+        }
+    }
+
     private fun discover() {
         traits = CameraTraits.probe(manager)
-        lenses = LensSet.of(traits.values.map { it.info })
+        lenses = LensSet.of(traits.values.map { it.info }, throughLogical = !PhoneQuirks.current.hiddenCameras)
         // Lens objects of an earlier search are gone
         lens = lens?.let { old -> lenses.back.find { it.kind == old.kind && it.focalMM == old.focalMM } }
         _status.update {
@@ -724,7 +759,13 @@ class CameraEngine(
                 specs += StillSpec(true, rawCount == 1, quality, controls.copy(flash = flash), s.rotation)
                 val shots = link.shoot(specs)
                 val timeout = SHOT_LIMIT + (specs.sumOf { it.controls.exposure?.sec ?: 0.5 } * 1000).toLong()
-                val jpeg = link.await(shots.last(), timeout)
+                val jpeg = try {
+                    link.await(shots.last(), timeout)
+                } catch (e: PhotoRefusedException) {
+                    Log.w(TAG, "photo refused, once more with plain settings", e)
+                    val last = specs.last()
+                    link.await(link.shoot(listOf(StillSpec(true, false, last.quality, last.controls, last.rotation, plain = true))).single(), timeout)
+                }
                 val raws = shots.mapNotNull { p -> if (!p.spec.raw) null else tryAwait(p, timeout)?.takeIf { it.raw != null } }
                 if (flash) setSpecial(null)
                 // A single frame is what the sensor metered, so nothing is missing
@@ -1150,6 +1191,7 @@ class CameraEngine(
         const val IN_FLIGHT = 4
         const val READY_LIMIT = 3_000L
         const val SHOTS_LIMIT = 3_000L
+        const val FIRST_PICTURE = 2_500L
         const val SHOT_LIMIT = 6_000L
         const val FLASH_LIMIT = 1_500L
         val LOCKED_AF = setOf(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)

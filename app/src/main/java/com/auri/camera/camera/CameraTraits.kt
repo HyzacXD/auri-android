@@ -119,8 +119,9 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
          */
         @SuppressLint("NewApi")
         @Throws(CameraAccessException::class)
-        fun probe(manager: CameraManager): Map<String, CameraTraits> {
-            val listed = manager.cameraIdList.toList()
+        fun probe(manager: CameraManager, quirks: PhoneQuirks = PhoneQuirks.current): Map<String, CameraTraits> {
+            val all = manager.cameraIdList.toList()
+            val listed = all.filter { (it.toIntOrNull() ?: 0) < quirks.firstReservedId }.ifEmpty { all }
             val found = LinkedHashMap<String, CameraTraits>()
             fun add(id: String) {
                 if (id in found) return
@@ -136,7 +137,7 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
             }
             listed.forEach(::add)
             found.values.flatMap { it.info.physicalIds }.forEach(::add)
-            for (i in 0 until HIDDEN_IDS) add("$i")
+            if (quirks.hiddenCameras) for (i in 0 until HIDDEN_IDS) add("$i")
             return found
         }
 

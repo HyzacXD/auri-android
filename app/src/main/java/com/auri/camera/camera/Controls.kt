@@ -159,23 +159,29 @@ class StillSpec(
     val controls: Controls,
     /** Clockwise degrees that turn the sensor picture upright. */
     val rotation: Int,
-    val maxResolution: Boolean = false
+    val maxResolution: Boolean = false,
+    /** Only what the photo cannot do without: the second try after the camera refused the first. */
+    val plain: Boolean = false
 ) {
-    fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
+    fun apply(b: CaptureRequest.Builder, t: CameraTraits, quirks: PhoneQuirks = PhoneQuirks.current) {
         controls.apply(b, t)
         val merge = quality == StillQuality.MERGE
         val best = quality == StillQuality.BEST && !controls.globalTone
         b[CaptureRequest.JPEG_ORIENTATION] = rotation
-        b[CaptureRequest.JPEG_QUALITY] = (if (quality == StillQuality.FAST) 95 else 98).toByte()
+        b[CaptureRequest.JPEG_QUALITY] = (if (quality == StillQuality.FAST) 95 else 98).coerceAtMost(quirks.maxJpegQuality).toByte()
+        if (!plain && (merge || !quirks.ownProcessing)) applyProcessing(b, t, merge, best)
+        if (raw && CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON in t.shadingMapModes) {
+            b[CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE] = CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
+        }
+        if (maxResolution && Build.VERSION.SDK_INT >= 31) b[CaptureRequest.SENSOR_PIXEL_MODE] = CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+    }
+
+    private fun applyProcessing(b: CaptureRequest.Builder, t: CameraTraits, merge: Boolean, best: Boolean) {
         if (t.supports(CaptureRequest.CONTROL_ENABLE_ZSL)) b[CaptureRequest.CONTROL_ENABLE_ZSL] = quality == StillQuality.FAST && controls.exposure == null
         val noise = if (best) CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY else if (merge) CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL else CameraMetadata.NOISE_REDUCTION_MODE_FAST
         listOf(noise, CameraMetadata.NOISE_REDUCTION_MODE_FAST).firstOrNull { it in t.noiseModes }?.let { b[CaptureRequest.NOISE_REDUCTION_MODE] = it }
         val edge = if (best) CameraMetadata.EDGE_MODE_HIGH_QUALITY else if (merge) CameraMetadata.EDGE_MODE_OFF else CameraMetadata.EDGE_MODE_FAST
         listOf(edge, CameraMetadata.EDGE_MODE_FAST).firstOrNull { it in t.edgeModes }?.let { b[CaptureRequest.EDGE_MODE] = it }
         if (best && CameraMetadata.TONEMAP_MODE_HIGH_QUALITY in t.toneModes) b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
-        if (raw && CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON in t.shadingMapModes) {
-            b[CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE] = CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
-        }
-        if (maxResolution && Build.VERSION.SDK_INT >= 31) b[CaptureRequest.SENSOR_PIXEL_MODE] = CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
     }
 }

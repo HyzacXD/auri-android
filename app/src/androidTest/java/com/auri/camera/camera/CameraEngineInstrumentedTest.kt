@@ -192,6 +192,27 @@ class CameraEngineInstrumentedTest {
         assertTrue(toasts.toString(), toasts.isEmpty())
     }
 
+    /** The settings for Samsung and OPPO must work with a camera that keeps its promises, too. */
+    @Test
+    fun photosWithTheLimitsOfOtherBrands() {
+        val own = PhoneQuirks.current
+        try {
+            PhoneQuirks.current = PhoneQuirks.of("OPPO", "OPPO")
+            engine.stop(leaving = false)
+            await("stopped", 10_000, engine.status) { !it.isRunning }
+            engine.start()
+            await("camera", 20_000, engine.status) { it.isRunning }
+            onEachCamera { front ->
+                val seen = preview()
+                assertSameView("photo front=$front", shoot(CaptureMode.NORMAL).master!!, seen)
+                shoot(CaptureMode.HQ)
+            }
+            assertTrue(toasts.toString(), toasts.none { "could not" in it || "refused" in it })
+        } finally {
+            PhoneQuirks.current = own
+        }
+    }
+
     @Test
     fun rawPhotosMatchTheViewfinder() {
         settings.setNormalAlgo(NormalAlgo.RAW_HDR)

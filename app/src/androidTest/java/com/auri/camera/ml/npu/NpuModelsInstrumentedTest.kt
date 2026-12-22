@@ -44,6 +44,7 @@ class NpuModelsInstrumentedTest {
     @After
     fun clean() {
         Npu.simulated = null
+        Npu.nnapi = false
         dir.deleteRecursively()
         state.deleteRecursively()
     }
@@ -160,6 +161,34 @@ class NpuModelsInstrumentedTest {
         Os.symlink(library.path, link.path)
         assertEquals(listOf(library.name), dir.listFiles().orEmpty().filter { it.isFile }.map { it.name })
         System.load(link.path)
+    }
+
+    /** With the sample driver of the emulator, which computes on the processor behind the interface of a real one. */
+    @Test
+    fun nightNetworkRunsThroughNnapi() {
+        InferenceEngines.init(context)
+        val input = NpuTrialService.sample(NpuNetwork.NIGHT)
+        val expected = NpuTrialService.onProcessor(NpuNetwork.NIGHT, input)
+        val got = NnapiModel(context).use { it.run(input) }
+        val error = NpuTrialService.difference(NpuNetwork.NIGHT, got, expected)
+        assertTrue("error $error", error < 1)
+    }
+
+    @Test
+    fun nnapiFollowsWhenTheFirstRouteFails() {
+        Npu.nnapi = true
+        Npu.simulated = { throw UnsatisfiedLinkError("no driver") }
+        assertEquals(listOf(NpuRoute.LITERT, NpuRoute.NNAPI), Npu.routes(context, NpuNetwork.NIGHT))
+        assertEquals("depth has no such way", listOf(NpuRoute.LITERT), Npu.routes(context, NpuNetwork.DEPTH))
+        NpuTrialService.attempt(context, NpuNetwork.NIGHT)
+        assertNull(Npu.untried(context, NpuNetwork.NIGHT))
+        val report = Npu.report(context)
+        Log.i("AuriNpu", "[TEST] $report")
+        assertTrue(report, "no driver" in report && "NNAPI" in report && "error 0." in report)
+
+        Npu.trial(context, NpuNetwork.NIGHT, NpuRoute.NNAPI).decide(GpuTrial.Verdict.FAST, 30f)
+        val input = NpuTrialService.sample(NpuNetwork.NIGHT)
+        Npu.open(context, NpuNetwork.NIGHT)!!.use { assertEquals(input.size / 13 * 12, it.run(input)!!.size) }
     }
 
     private fun picture() = IntArray(ApertureDepthEstimator.INPUT_WIDTH * ApertureDepthEstimator.INPUT_HEIGHT) {

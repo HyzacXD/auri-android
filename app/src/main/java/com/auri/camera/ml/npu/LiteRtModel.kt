@@ -9,14 +9,13 @@ import com.google.ai.edge.litert.NpuAcceleratorProvider
 import java.io.File
 
 /** One loaded `.tflite` network with one input and one output. Throws what LiteRT throws. Not for several threads at once. */
-internal class LiteRtModel private constructor(private val environment: Environment, private val model: CompiledModel) : AutoCloseable {
+internal class LiteRtModel private constructor(private val environment: Environment, private val model: CompiledModel) : NpuModel {
     private val inputs = model.createInputBuffers()
     private val outputs = model.createOutputBuffers()
 
-    /** No operation is left to the processor. */
-    val isWholeOnNpu: Boolean get() = model.isNonCpuFullyAccelerated()
+    override val isWholeOnNpu: Boolean get() = model.isNonCpuFullyAccelerated()
 
-    fun run(input: FloatArray): FloatArray {
+    override fun run(input: FloatArray): FloatArray {
         inputs[0].writeFloat(input)
         model.run(inputs, outputs)
         return outputs[0].readFloat()

@@ -53,6 +53,14 @@ internal enum class NpuVendor(val label: String, private val makers: List<String
     }
 }
 
+/** Ways to a neural processor, in the order they are tried. */
+internal enum class NpuRoute(val label: String, val suffix: String) {
+    /** The chip maker's own library through LiteRT. */
+    LITERT("LiteRT", ""),
+    /** Android's Neural Networks API with whatever driver the phone brings. */
+    NNAPI("NNAPI", "-nnapi")
+}
+
 /** A network that can move to the NPU. */
 internal enum class NpuNetwork(val label: String) {
     NIGHT("Night AI"), DEPTH("Depth");
@@ -83,21 +91,47 @@ internal object Npu {
     private const val TAG = "AuriNpu"
 
     /** Stands in for the NPU in tests. */
-    internal var simulated: ((File) -> LiteRtModel)? = null
+    internal var simulated: ((File) -> NpuModel)? = null
 
-    fun isPresent(context: Context) = simulated != null || NpuVendor.of(context) != null
+    /** Tests turn it on for the sample drivers of the emulator. */
+    internal var nnapi = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
-    /** Loads [file] on the NPU, or throws. */
-    fun load(context: Context, file: File): LiteRtModel =
-        simulated?.invoke(file) ?: LiteRtModel.onNpu(context, checkNotNull(NpuVendor.of(context)), file, cache(context))
+    fun routes(context: Context, network: NpuNetwork): List<NpuRoute> = buildList {
+        if (simulated != null || NpuVendor.of(context) != null) add(NpuRoute.LITERT)
+        if (nnapi && network == NpuNetwork.NIGHT) add(NpuRoute.NNAPI)
+    }
+
+    fun isPresent(context: Context) = NpuNetwork.entries.any { routes(context, it).isNotEmpty() }
+
+    /** The first route that proved itself. */
+    private fun chosen(context: Context, network: NpuNetwork) =
+        routes(context, network).find { trial(context, network, it).verdict == GpuTrial.Verdict.FAST }
+
+    /** Whether a route is still to be tried; those behind one that works never are. */
+    fun untried(context: Context, network: NpuNetwork): NpuRoute? {
+        for (route in routes(context, network)) when (trial(context, network, route).verdict) {
+            GpuTrial.Verdict.UNKNOWN -> return route
+            GpuTrial.Verdict.REJECTED -> continue
+            else -> return null
+        }
+        return null
+    }
+
+    /** Loads [network] on the NPU, or throws. LiteRT needs its [file]. */
+    fun load(context: Context, network: NpuNetwork, route: NpuRoute): NpuModel = when (route) {
+        NpuRoute.LITERT -> file(context, network).let {
+            simulated?.invoke(it) ?: LiteRtModel.onNpu(context, checkNotNull(NpuVendor.of(context)), it, cache(context))
+        }
+        NpuRoute.NNAPI -> NnapiModel(context)
+    }
 
     private fun folder(context: Context) = File(context.noBackupFilesDir, "npu")
     fun file(context: Context, network: NpuNetwork) = File(folder(context), "${network.name.lowercase()}-${BuildConfig.VERSION_CODE}.tflite")
     fun cache(context: Context) = File(folder(context), "compiled")
 
     /** What the trial found out; read again on every call because another process writes it. */
-    fun trial(context: Context, network: NpuNetwork): GpuTrial {
-        val file = File(folder(context), "${network.name.lowercase()}.txt")
+    fun trial(context: Context, network: NpuNetwork, route: NpuRoute = NpuRoute.LITERT): GpuTrial {
+        val file = File(folder(context), "${network.name.lowercase()}${route.suffix}.txt")
         val store = object : GpuTrial.Store {
             override fun get() = runCatching { file.readText() }.getOrNull()
             override fun put(value: String) {
@@ -125,13 +159,12 @@ internal object Npu {
 
     /** `null` when the NPU is not to be used. Whoever gets a session must [Session.close] it. */
     fun open(context: Context, network: NpuNetwork): Session? {
-        if (!isPresent(context)) return null
-        val trial = trial(context, network)
-        val file = file(context, network)
-        if (trial.verdict != GpuTrial.Verdict.FAST || !file.exists()) return null
+        val route = chosen(context, network) ?: return null
+        if (route == NpuRoute.LITERT && !file(context, network).exists()) return null
+        val trial = trial(context, network, route)
         return try {
             trial.begin()
-            val model = load(context, file)
+            val model = load(context, network, route)
             Session(context, network, trial, model)
         } catch (e: Throwable) {
             reject(context, network, trial, e)
@@ -147,7 +180,7 @@ internal object Npu {
     }
 
     class Session internal constructor(
-        private val context: Context, private val network: NpuNetwork, private val trial: GpuTrial, private val model: LiteRtModel
+        private val context: Context, private val network: NpuNetwork, private val trial: GpuTrial, private val model: NpuModel
     ) : AutoCloseable {
         /** Milliseconds of one run during the trial. */
         val millis get() = trial.millis
@@ -187,11 +220,13 @@ internal object Npu {
     /** For the settings: what runs where, and why. */
     fun report(context: Context): String {
         if (!isPresent(context)) return "NPU: not used on this phone (${chip()})"
-        return "NPU: ${NpuVendor.of(context)?.label} (${chip()})" + NpuNetwork.entries.joinToString("") { network ->
-            val state = when (trial(context, network).verdict) {
-                GpuTrial.Verdict.FAST, GpuTrial.Verdict.EXACT -> "on NPU"
-                GpuTrial.Verdict.REJECTED -> "not on NPU"
-                GpuTrial.Verdict.UNKNOWN -> "not tested yet"
+        return "NPU: ${chip()}" + NpuNetwork.entries.joinToString("") { network ->
+            val route = chosen(context, network)
+            val state = when {
+                route != null -> "on NPU through ${route.label}"
+                routes(context, network).isEmpty() -> "not supported on this chip's NPU"
+                untried(context, network) != null -> "not tested yet"
+                else -> "not on NPU"
             }
             val why = runCatching { note(context, network).readText() }.getOrNull()
             "\n  ${network.label}: $state" + if (why == null) "" else " · $why"

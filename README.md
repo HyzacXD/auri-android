@@ -25,11 +25,13 @@ Settings → System → "Camera & Iro Capabilities" shows what Auri found.
 
 Night AI and the depth behind Virtual Aperture can run on the phone's NPU. Auri tries it once in a separate process and only uses it if the results are right and faster.
 
-| Chip | NPU |
-| :--- | :--- |
-| MediaTek Dimensity | In the normal build, for the chips LiteRT supports |
-| Qualcomm Snapdragon | Only when built with `-Pauri.snapdragon`, which adds Qualcomm's own runtime (about 65 MB, Qualcomm's licence) |
-| Samsung Exynos, Google Tensor and others | Not yet; the GPU and the processor do the work |
+| Way | Chips | What runs there |
+| :--- | :--- | :--- |
+| LiteRT with MediaTek's library | Dimensity, where LiteRT supports the chip | Night AI and depth |
+| LiteRT with Qualcomm's library | Snapdragon, only when built with `-Pauri.snapdragon`: that adds Qualcomm's own runtime (about 65 MB, Qualcomm's licence) | Night AI and depth |
+| Android's NNAPI | Any phone whose maker installed a driver for it, such as Exynos or Snapdragon | Night AI |
+
+The first way that passes is used. Where none does, the GPU and the processor do the work.
 
 None of this has been confirmed on a real phone yet.
 

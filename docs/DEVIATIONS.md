@@ -100,9 +100,14 @@ emulator computes everything in 32 bits. A simulation with every operation round
 
 ## Neural processors
 
-- Night AI and the depth model run on the NPU of MediaTek Dimensity chips, and of Snapdragon chips in the Snapdragon build, once a trial in a separate process showed right results and more speed than the processor. iOS leaves that choice to Core ML.
+- Night AI and the depth model run on the NPU of MediaTek Dimensity chips, and of Snapdragon chips in the Snapdragon build. On other phones Night AI tries Android's NNAPI. Each way counts only once a trial in a separate process showed right results and more speed than the processor. iOS leaves that choice to Core ML.
 - The flip button is drawn for Auri: SF Symbols may only be used on Apple devices.
 
 ## Changing modes
 
 - iOS covers the viewfinder with a title ("REAL DETAILS / With Iro."). Here the picture acts out the mode for up to a second: HQ goes from coarse to fine, Long Exposure draws trails from the lights in the scene, Night lifts the dark. Only a small label names the mode.
+
+## Samsung, OPPO, OnePlus and realme
+
+- Reported by other camera apps, not yet confirmed with Auri: these phones lock hidden cameras and may refuse or hang on forced processing settings. Auri therefore uses only listed cameras there, reaches other lenses through the zoom of the main camera, leaves processing of single photos to the phone, and goes on to another camera when a session shows no picture (`PhoneQuirks.kt`).
+- On every phone, a camera that is still busy is asked again before Auri does without RAW, and a refused photo is taken once more with plain settings.

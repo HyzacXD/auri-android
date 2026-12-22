@@ -52,6 +52,12 @@ class PendingFrame(val spec: StillSpec) {
     }
 }
 
+/** The camera is still in someone's hands, perhaps our own a moment ago. */
+class CameraBusyException(message: String) : IOException(message)
+
+/** The camera did not accept a photo's settings, or lost it at once. */
+class PhotoRefusedException(message: String) : IOException(message)
+
 /** Which pictures a session can deliver. */
 data class StreamPlan(val preview: Size, val jpeg: Size?, val raw: Size?, val maxResolution: Boolean = false)
 
@@ -94,12 +100,12 @@ class CameraLink(
                 if (!opened.complete(d)) d.close()
             }
 
-            override fun onDisconnected(d: CameraDevice) = lost(d, "taken by another app")
-            override fun onError(d: CameraDevice, error: Int) = lost(d, "error $error")
+            override fun onDisconnected(d: CameraDevice) = lost(d, "taken by another app", ::IOException)
+            override fun onError(d: CameraDevice, error: Int) = lost(d, "error $error", if (error in BUSY) ::CameraBusyException else ::IOException)
 
-            private fun lost(d: CameraDevice, why: String) {
+            private fun lost(d: CameraDevice, why: String, exception: (String) -> IOException) {
                 d.close()
-                if (opened.completeExceptionally(IOException("Camera ${t.id}: $why"))) return
+                if (opened.completeExceptionally(exception("Camera ${t.id}: $why"))) return
                 if (device === d) {
                     close()
                     onLost(why)
@@ -218,7 +224,8 @@ class CameraLink(
             result[CaptureResult.SENSOR_TIMESTAMP]?.let { matcher.meta(it, result) } ?: drop(r.frame, "Photo without timestamp")
         }
 
-        override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) = drop(r.frame, "The camera could not take the photo")
+        override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) =
+            finish(r.frame) { r.frame.fail(PhotoRefusedException("The camera could not take the photo")) }
 
         override fun onCaptureBufferLost(s: CameraCaptureSession, r: CaptureRequest, target: Surface, frameNumber: Long) =
             drop(r.frame, "The camera lost a picture")
@@ -337,6 +344,7 @@ class CameraLink(
 
     private companion object {
         const val TAG = "AuriCamera"
+        val BUSY = setOf(CameraDevice.StateCallback.ERROR_CAMERA_IN_USE, CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE, CameraDevice.StateCallback.ERROR_CAMERA_DEVICE)
         const val OPEN_TIMEOUT = 6_000L
         const val CONFIGURE_TIMEOUT = 8_000L
     }

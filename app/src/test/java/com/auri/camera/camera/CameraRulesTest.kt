@@ -208,4 +208,25 @@ class CameraRulesTest {
         assertEquals(6, dropped.size)
         assertEquals(2, done.size)
     }
+
+    @Test
+    fun brandsWithKnownLimits() {
+        assertEquals(PhoneQuirks(), PhoneQuirks.of("vivo", "vivo"))
+        assertEquals(PhoneQuirks(), PhoneQuirks.of("Google", "google"))
+        val samsung = PhoneQuirks.of("samsung", "samsung")
+        assertFalse(samsung.hiddenCameras)
+        assertTrue(samsung.ownProcessing && samsung.mayStayBlack && samsung.maxJpegQuality < 98)
+        for (b in listOf("OPPO", "OnePlus", "realme")) assertEquals(samsung.copy(busyRetries = 4), PhoneQuirks.of(b, b))
+        assertEquals("a brand of OPPO", 4, PhoneQuirks.of("OPPO", "OnePlus").busyRetries)
+    }
+
+    @Test
+    fun unlistedLensesGoThroughTheLogicalCameraWhereTheyAreLocked() {
+        val cameras = listOf(
+            cam("0", 24, listed = true, members = setOf("2", "3"), zoom = 0.5f..20f), cam("2", 13), cam("3", 70), cam("4", 24, listed = true)
+        )
+        fun routes(locked: Boolean) = LensSet.of(cameras, throughLogical = locked).back.associate { l -> l.focalMM to l.routes.map { it.camera.id } }
+        assertEquals(mapOf(13 to listOf("2", "0"), 24 to listOf("4"), 70 to listOf("3", "0")), routes(false))
+        assertEquals(mapOf(13 to listOf("0", "2"), 24 to listOf("4"), 70 to listOf("0", "3")), routes(true))
+    }
 }

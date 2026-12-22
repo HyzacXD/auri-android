@@ -105,9 +105,9 @@ class LensSet(val back: List<Lens>, val front: Lens?) {
         /**
          * Sorts out the cameras. Bogus ids (no focal length) are dropped. Ids that are neither listed nor part of a logical
          * camera and report a very long lens need a screw-on converter: without it they show an upside-down blur, so they
-         * only count with [teleconverter].
+         * only count with [teleconverter]. With [throughLogical], unlisted members are reached through their logical camera first.
          */
-        fun of(cameras: List<CameraInfo>, teleconverter: Boolean = false): LensSet {
+        fun of(cameras: List<CameraInfo>, teleconverter: Boolean = false, throughLogical: Boolean = false): LensSet {
             val real = cameras.filter { it.focal35 > 0 && it.limits.maxIso > 0 }
             val members = real.flatMap { it.physicalIds }.toSet()
             val back = real.filter { c ->
@@ -132,7 +132,7 @@ class LensSet(val back: List<Lens>, val front: Lens?) {
                     val via = logical.filter { it !== c && c.id in it.physicalIds }
                         .map { LensRoute(it, c.focal35.toDouble() / it.focal35) }
                         .filter { it.zoomAtNative >= it.camera.zoom.start * 0.97 && it.zoomAtNative <= it.camera.zoom.endInclusive }
-                    lenses += Lens(kind, c.focal35, if (kind == PhysicalLensKind.WIDE) 1.0 else zoom, listOf(LensRoute(c, 1.0)) + via)
+                    lenses += Lens(kind, c.focal35, if (kind == PhysicalLensKind.WIDE) 1.0 else zoom, if (throughLogical && !c.listed) via + LensRoute(c, 1.0) else listOf(LensRoute(c, 1.0)) + via)
                 }
             }
             val front = real.filter { it.front }.minWithOrNull(compareBy({ !it.listed }, { it.isLogical }, { it.focal35 }))

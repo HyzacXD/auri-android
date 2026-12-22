@@ -38,7 +38,7 @@ class NpuTrialService : Service() {
                 } catch (_: InterruptedException) {
                 }
             }
-            if (Npu.isPresent(this)) for (network in NpuNetwork.entries) attempt(this, network)
+            for (network in NpuNetwork.entries) attempt(this, network)
             watch.interrupt()
             stopSelf()
         }
@@ -60,7 +60,7 @@ class NpuTrialService : Service() {
             if (!Npu.isPresent(context)) return
             // Two trials that never ended: the crash also kept the file from being deleted
             for (n in NpuNetwork.entries) if (Npu.trial(context, n).verdict == GpuTrial.Verdict.REJECTED) Npu.file(context, n).delete()
-            if (NpuNetwork.entries.none { Npu.trial(context, it).verdict == GpuTrial.Verdict.UNKNOWN }) return
+            if (NpuNetwork.entries.all { Npu.untried(context, it) == null }) return
             try {
                 context.startService(Intent(context, NpuTrialService::class.java))
             } catch (e: IllegalStateException) {
@@ -69,19 +69,28 @@ class NpuTrialService : Service() {
         }
 
         internal fun attempt(context: Context, network: NpuNetwork) {
-            val trial = Npu.trial(context, network)
-            if (trial.verdict != GpuTrial.Verdict.UNKNOWN) return
+            var before = ""
+            while (true) {
+                val route = Npu.untried(context, network) ?: return
+                before = attempt(context, network, route, before) + "; "
+            }
+        }
+
+        /** Returns what it found out; [before] is what an earlier route did. */
+        private fun attempt(context: Context, network: NpuNetwork, route: NpuRoute, before: String): String {
+            val trial = Npu.trial(context, network, route)
             val file = Npu.file(context, network)
+            var found = "${route.label} trial did not finish"
             var kept = false
             trial.begin()
             try {
-                Npu.remark(context, network, "trial did not finish")
+                Npu.remark(context, network, before + found)
                 file.parentFile?.listFiles { f -> f.name.startsWith(network.name.lowercase() + "-") && f.name.endsWith(".tflite") && f != file }?.forEach { it.delete() }
                 // Preparing leaves the camera its share; measuring must be fair to both sides
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-                if (!file.exists()) network.write(context, file)
+                if (route == NpuRoute.LITERT && !file.exists()) network.write(context, file)
                 var start = System.nanoTime()
-                Npu.load(context, file).use { model ->
+                Npu.load(context, network, route).use { model ->
                     val load = millis(start)
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
                     val input = sample(network)
@@ -93,18 +102,18 @@ class NpuTrialService : Service() {
                     val error = difference(network, got, expected)
                     kept = error < 1 && npu < cpu * 0.9f
                     trial.decide(if (kept) GpuTrial.Verdict.FAST else GpuTrial.Verdict.REJECTED, npu)
-                    Npu.remark(
-                        context, network, "%.0f ms, processor %.0f ms, error %.2f of the limit, %s, prepared in %.1f s"
-                            .format(Locale.US, npu, cpu, error, if (model.isWholeOnNpu) "complete" else "in part", load / 1000)
-                    )
+                    found = "%s %.0f ms, processor %.0f ms, error %.2f of the limit, %s, prepared in %.1f s"
+                        .format(Locale.US, route.label, npu, cpu, error, if (model.isWholeOnNpu) "complete" else "in part", load / 1000)
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, network.label, e)
                 trial.decide(GpuTrial.Verdict.REJECTED)
-                Npu.remark(context, network, "failed: $e")
+                found = "${route.label} failed: $e"
             }
+            Npu.remark(context, network, before + found)
             trial.end()
             if (!kept) file.delete()
+            return found
         }
 
         private fun millis(start: Long) = (System.nanoTime() - start) / 1e6f
