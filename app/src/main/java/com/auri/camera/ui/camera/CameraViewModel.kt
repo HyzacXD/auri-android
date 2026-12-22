@@ -3,6 +3,7 @@ package com.auri.camera.ui.camera
 import kotlinx.coroutines.Dispatchers
 import android.app.Application
 import android.content.Context
+import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +71,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     var importResult by mutableStateOf<String?>(null)
     var toast by mutableStateOf<String?>(null)
         private set
-    var splash by mutableStateOf<String?>(null)
+    /** Name of the mode that just began. */
+    var intro by mutableStateOf<String?>(null)
         private set
 
     /** 0..1 in the viewfinder. */
@@ -93,7 +95,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var toastJob: Job? = null
-    private var splashJob: Job? = null
+    private var introJob: Job? = null
     private var dimJob: Job? = null
     private var hudJob: Job? = null
     private var dialJob: Job? = null
@@ -197,8 +199,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (engine.capture.value.let { it.isCapturing && !stopsOnShutter(it) }) return
         mode = m
         stopTimer()
+        if (Settings.Global.getFloat(auri.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f) m.intro?.let(engine::playIntro)
         engine.handleModeChanged(m, manual)
-        m.splashTitle?.let(::showSplash)
+        showIntro(m.introLabel)
     }
 
     /** A tab at the bottom; the tab of the current special mode leads back. */
@@ -320,12 +323,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showSplash(text: String) {
-        splash = text
-        splashJob?.cancel()
-        splashJob = viewModelScope.launch {
-            delay(950)
-            splash = null
+    private fun showIntro(text: String?) {
+        introJob?.cancel()
+        intro = text
+        introJob = viewModelScope.launch {
+            delay(1_250)
+            intro = null
         }
     }
 

@@ -67,7 +67,7 @@ class AppModelsTest {
             listOf("normal", "fast", "hq", "hq_raw", "up", "night", "long_exp", "double_exp"),
             CaptureMode.entries.map { it.rawValue }
         )
-        assertEquals("IRO NIGHT", CaptureMode.NIGHT.splashTitle)
+        assertEquals("Night", CaptureMode.NIGHT.introLabel)
         assertEquals(" Night Art", CaptureMode.NIGHT.lunaBadgeSuffix)
 
         assertEquals(listOf(0, 1, 2), LeicaGlobalStyle.entries.map { it.rawValue })

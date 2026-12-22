@@ -6,6 +6,9 @@ import android.opengl.GLES30
 import android.opengl.GLES31
 import android.view.Surface
 
+/** How the viewfinder acts out a capture mode for a moment when it begins. The order is known to the shader. */
+enum class ModeIntro(val seconds: Float) { SHARPEN(0.7f), TRAILS(1f), LIFT(0.7f) }
+
 /**
  * On-screen EGL window presentation target for displaying a [GpuImage] onto an Android [Surface]
  * (e.g., a `SurfaceView` or `TextureView` viewfinder).
@@ -74,12 +77,15 @@ class PreviewSurface(
      * @param fitMode Aspect fitting policy when image and surface aspect ratios differ.
      * @param rotationDegrees Optional clockwise rotation in 90° increments (`0, 90, 180, 270`).
      * @param mirrorX Mirrors horizontally (e.g., front-facing camera preview).
+     * @param intro Lets the picture act out a capture mode, [introSeconds] after it began.
      */
     fun present(
         image: GpuImage,
         fitMode: FitMode = FitMode.FIT_CENTER,
         rotationDegrees: Int = 0,
-        mirrorX: Boolean = false
+        mirrorX: Boolean = false,
+        intro: ModeIntro? = null,
+        introSeconds: Float = 0f
     ) {
         check(!image.isClosed) { "Cannot present closed GpuImage" }
         context.runOnGlThread { gpu ->
@@ -148,6 +154,9 @@ class PreviewSurface(
                 GLES31.glUniform2f(GLES31.glGetUniformLocation(program, "uQuadScale"), scaleX, scaleY)
                 GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uRotQuarterTurns"), turns / 90)
                 GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uMirrorX"), if (mirrorX) 1 else 0)
+                GLES31.glUniform1i(GLES31.glGetUniformLocation(program, "uIntro"), if (intro == null) 0 else intro.ordinal + 1)
+                GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "uTime"), introSeconds)
+                GLES31.glUniform1f(GLES31.glGetUniformLocation(program, "uAspect"), imgW / imgH.coerceAtLeast(1f))
 
                 if (emptyVao == 0) {
                     val ids = IntArray(1)
@@ -245,12 +254,52 @@ precision highp int;
 precision highp sampler2D;
 
 uniform sampler2D uTex;
+uniform int uIntro;
+uniform float uTime;
+uniform float uAspect;
 in vec2 vUv;
 out vec4 fragColor;
 
+vec3 at(vec2 uv) { return clamp(texture(uTex, uv).rgb, 0.0, 1.0); }
+
+// HQ: from coarse to fine in five steps
+vec3 sharpen() {
+    int s = int(uTime / 0.14);
+    if (s > 4) return at(vUv);
+    vec2 n = vec2(14.0, 14.0 / uAspect) * exp2(float(s));
+    vec2 cell = floor(vUv * n);
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) sum += at((cell + (vec2(x, y) + 0.5) / 4.0) / n);
+    return sum / 16.0;
+}
+
+// Long exposure: the lights of the scene itself draw trails away from the middle
+vec3 trails() {
+    vec3 c = at(vUv);
+    float grow = smoothstep(0.0, 0.55, uTime);
+    float strength = 1.0 - smoothstep(0.6, 1.0, uTime);
+    if (strength <= 0.0) return c;
+    vec2 middle = vec2(0.5, 0.55);
+    vec3 trail = vec3(0.0);
+    for (int i = 1; i <= 28; i++) {
+        float t = float(i) / 28.0;
+        vec3 p = at(mix(vUv, middle, 0.45 * t * grow));
+        trail = max(trail, p * smoothstep(0.72, 0.95, max(p.r, max(p.g, p.b))) * (1.0 - 0.75 * t));
+    }
+    return mix(c, max(c, trail), strength);
+}
+
+// Night: the dark lifts and takes the grain with it
+vec3 lift() {
+    float dark = 1.0 - smoothstep(0.1, 0.7, uTime);
+    float grain = fract(sin(dot(floor(gl_FragCoord.xy / 2.0) + floor(uTime * 24.0) * 7.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    vec3 c = at(vUv);
+    return clamp(mix(c, c * vec3(0.09, 0.10, 0.16) + grain * 0.10, dark), 0.0, 1.0);
+}
+
 void main() {
-    vec4 c = texture(uTex, vUv);
-    fragColor = vec4(clamp(c.rgb, 0.0, 1.0), 1.0);
+    vec3 c = uIntro == 1 ? sharpen() : uIntro == 2 ? trails() : uIntro == 3 ? lift() : at(vUv);
+    fragColor = vec4(c, 1.0);
 }
 """
     }

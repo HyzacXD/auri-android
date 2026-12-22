@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -39,15 +38,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
@@ -61,22 +54,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
-
-/** "REAL DETAILS / With Iro." when a special mode begins. */
-@Composable
-fun ModeSplash(title: String) = Box(
-    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.76f)).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, Alignment.Center
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, Modifier.padding(horizontal = 16.dp), Color.White, 28.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, textAlign = TextAlign.Center, lineHeight = 34.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("With ", color = white(0.75f), fontSize = 18.sp, fontWeight = FontWeight.Light, fontStyle = FontStyle.Italic)
-            Text("Iro", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text(".", color = XPanTheme.orange, fontSize = 24.sp, fontWeight = FontWeight.Black)
-        }
-        Text("COMPUTATIONAL OPTICS", color = white(0.48f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.4.sp)
-    }
-}
 
 private val negative = ColorFilter.colorMatrix(
     ColorMatrix(floatArrayOf(-1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f, 0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))

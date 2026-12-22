@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.Color
 import androidx.exifinterface.media.ExifInterface
 import com.auri.camera.aperture.ApertureParams
+import com.auri.camera.gpu.ModeIntro
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -152,17 +153,19 @@ enum class DeviceCaptureOrientation(val rawValue: Int) {
 enum class CaptureMode(
     val rawValue: String,
     val title: String,
-    val splashTitle: String?,
+    /** Shown for a moment when the mode begins. */
+    val introLabel: String?,
+    val intro: ModeIntro?,
     val lunaBadgeSuffix: String
 ) {
-    @SerialName("normal") NORMAL("normal", "NORMAL", null, ""),
-    @SerialName("fast") FAST("fast", "FAST", null, ""),
-    @SerialName("hq") HQ("hq", "HQ", "REAL DETAILS", ""),
-    @SerialName("hq_raw") HQ_RAW("hq_raw", "HQ RAW", "REAL DETAILS", " RAW"),
-    @SerialName("up") UP("up", "UP", "ULTRA PIXEL", " UP"),
-    @SerialName("night") NIGHT("night", "NIGHT", "IRO NIGHT", " Night Art"),
-    @SerialName("long_exp") LONG_EXP("long_exp", "LONG EXP", "LONG EXPOSURE", " Long Exp"),
-    @SerialName("double_exp") DOUBLE_EXP("double_exp", "DOUBLE EXP", null, "");
+    @SerialName("normal") NORMAL("normal", "NORMAL", null, null, ""),
+    @SerialName("fast") FAST("fast", "FAST", null, null, ""),
+    @SerialName("hq") HQ("hq", "HQ", "HQ", ModeIntro.SHARPEN, ""),
+    @SerialName("hq_raw") HQ_RAW("hq_raw", "HQ RAW", "HQ RAW", ModeIntro.SHARPEN, " RAW"),
+    @SerialName("up") UP("up", "UP", "Ultra Pixel", ModeIntro.SHARPEN, " UP"),
+    @SerialName("night") NIGHT("night", "NIGHT", "Night", ModeIntro.LIFT, " Night Art"),
+    @SerialName("long_exp") LONG_EXP("long_exp", "LONG EXP", "Long Exposure", ModeIntro.TRAILS, " Long Exp"),
+    @SerialName("double_exp") DOUBLE_EXP("double_exp", "DOUBLE EXP", null, null, "");
 
     val id: String get() = rawValue
 

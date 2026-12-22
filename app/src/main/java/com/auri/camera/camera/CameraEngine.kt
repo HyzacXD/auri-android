@@ -22,6 +22,7 @@ import com.auri.camera.engine.LunaAiEngine
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
+import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.longexp.LongExposurePacer
@@ -215,6 +216,9 @@ class CameraEngine(
 
     /** Draws the viewfinder again after something outside [renderParams] changed. */
     fun redraw() = live.request()
+
+    /** Before [handleModeChanged], which may restart the camera. */
+    fun playIntro(intro: ModeIntro) = live.play(intro)
 
     private fun restart() {
         bringUpJob?.cancel()

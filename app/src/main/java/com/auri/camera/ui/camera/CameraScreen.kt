@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
-import com.auri.camera.ui.overlay.ModeSplash
 
 /** Viewfinder, bars, dock and sheets. */
 @Composable
@@ -104,11 +103,6 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
     for (s in CameraViewModel.Sheet.entries) AnimatedVisibility(
         sheet == s, Modifier.align(Alignment.BottomCenter), slideInVertically(spring(0.85f, Spring.StiffnessMediumLow)) { it }, slideOutVertically(tween(200)) { it }
     ) { CameraSheet(vm, s, screen) }
-
-    val splash = vm.splash
-    var lastSplash by remember { mutableStateOf("") }
-    if (splash != null) lastSplash = splash
-    AnimatedVisibility(splash != null, enter = fadeIn(tween(180)), exit = fadeOut(tween(280))) { ModeSplash(lastSplash) }
 
     val toast = vm.toast
     var lastToast by remember { mutableStateOf("") }

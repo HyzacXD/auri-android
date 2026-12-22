@@ -79,8 +79,8 @@ class CameraScreenInstrumentedTest {
     }
 
 
-    private fun shot(name: String): Bitmap {
-        Thread.sleep(600)
+    private fun shot(name: String, after: Long = 600): Bitmap {
+        Thread.sleep(after)
         val b = instrumentation.uiAutomation.takeScreenshot()
         val file = File(context.filesDir, "shots/$name.png").apply { parentFile!!.mkdirs() }
         file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -179,19 +179,23 @@ class CameraScreenInstrumentedTest {
         hand.tap("HQ")
         Thread.sleep(300)
         assertEquals(CaptureMode.HQ, onMain { vm.mode })
-        hand.bounds("REAL DETAILS")
-        waitFor { vm.splash == null }
+        assertEquals("the picture shows what HQ does", "HQ", onMain { vm.intro })
+        shot("intro_hq", 0)
+        waitFor { vm.intro == null }
         hand.tap("HQ mode")
         shot("camera_hq_menu")
         hand.tap("Ultra Pixel", part = true)
         Thread.sleep(300)
         assertEquals(CaptureMode.UP, onMain { vm.mode })
         hand.tap("NIGHT")
-        Thread.sleep(300)
+        Thread.sleep(200)
+        shot("intro_night", 0)
         assertEquals(CaptureMode.NIGHT, onMain { vm.mode })
-        waitFor { vm.splash == null }
+        waitFor { vm.intro == null }
         hand.tap("LONG EXP")
-        waitFor { vm.splash == null }
+        Thread.sleep(350)
+        shot("intro_long", 0)
+        waitFor { vm.intro == null }
         running()
         shot("camera_long")
         hand.tap("LONG EXP")

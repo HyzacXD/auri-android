@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -13,6 +14,7 @@ import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
 import com.auri.camera.gpu.GpuImage
+import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.gpu.PreviewSurface
 import com.auri.camera.model.RenderParams
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
@@ -48,6 +51,12 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     private var camera: CameraTexture? = null
     private var retired: CameraTexture? = null
     private var last: GpuImage? = null
+    /** What the viewfinder showed when the intro began; stands in while the camera restarts. */
+    private var held: GpuImage? = null
+
+    private class Intro(val kind: ModeIntro, val start: Long)
+    @Volatile
+    private var intro: Intro? = null
 
     /** Upright size of the frames, as the viewfinder shows them. */
     @Volatile
@@ -110,22 +119,63 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         }
     }
 
+    /** Lets the picture act out a mode that begins. */
+    fun play(kind: ModeIntro) {
+        val own = Intro(kind, SystemClock.uptimeMillis())
+        intro = own
+        scope.launch {
+            try {
+                gpu.submit { last?.let { frame -> graded(this, frame) }?.let { held?.close(); held = it } }
+                // The camera's own frames may pause meanwhile
+                while (intro === own && seconds(own) < kind.seconds) {
+                    request()
+                    delay(33)
+                }
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "mode intro", e)
+            } finally {
+                if (intro === own) {
+                    intro = null
+                    request()
+                }
+            }
+        }
+    }
+
+    private fun seconds(i: Intro) = (SystemClock.uptimeMillis() - i.start) / 1000f
+
+    private fun graded(gpu: Gpu, frame: GpuImage): GpuImage {
+        val l = look()
+        return pipeline.applyGrading(gpu, frame, l.params, l.iso, isPreview = true)
+    }
+
+    private fun show(image: GpuImage) {
+        val i = intro
+        screen.present(image, PreviewSurface.FitMode.CENTER_CROP, intro = i?.kind, introSeconds = i?.let(::seconds) ?: 0f)
+    }
+
+    /** Between two camera sessions there is no frame. */
+    private fun showHeld() {
+        if (intro != null && !paused && screen.isAttached) held?.let(::show)
+    }
+
     private fun draw(gpu: Gpu) {
-        val texture = camera ?: return
+        if (intro == null) {
+            held?.close()
+            held = null
+        }
+        val texture = camera ?: return showHeld()
         val size = frameSize
         val old = last?.takeIf { it.width == size.width && it.height == size.height }
         if (old == null) last?.close()
         last = null
         val frame = texture.acquireImage(size.width, size.height, old)
         last = frame
-        if (texture.timestampNs == 0L) return
+        if (texture.timestampNs == 0L) return showHeld()
         framesDrawn++
         onFrame?.invoke(gpu) { texture.acquireImage(fullSize.width, fullSize.height) }
         if (paused || !screen.isAttached) return
-        val l = look()
-        pipeline.applyGrading(gpu, frame, l.params, l.iso, isPreview = true).use {
-            screen.present(it, PreviewSurface.FitMode.CENTER_CROP)
-        }
+        graded(gpu, frame).use(::show)
     }
 
     /** The current frame as it is on the screen but ungraded, at most [maxEdge] long. */
@@ -162,6 +212,8 @@ class LiveView(context: Context, private val handler: Handler, private val look:
             closeCamera()
             retired?.close()
             retired = null
+            held?.close()
+            held = null
         }
     }
 

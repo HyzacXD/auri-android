@@ -102,3 +102,7 @@ emulator computes everything in 32 bits. A simulation with every operation round
 
 - Night AI and the depth model run on the NPU of MediaTek Dimensity chips, and of Snapdragon chips in the Snapdragon build, once a trial in a separate process showed right results and more speed than the processor. iOS leaves that choice to Core ML.
 - The flip button is drawn for Auri: SF Symbols may only be used on Apple devices.
+
+## Changing modes
+
+- iOS covers the viewfinder with a title ("REAL DETAILS / With Iro."). Here the picture acts out the mode for up to a second: HQ goes from coarse to fine, Long Exposure draws trails from the lights in the scene, Night lifts the dark. Only a small label names the mode.

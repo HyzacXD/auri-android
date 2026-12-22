@@ -70,6 +70,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -127,6 +129,7 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
             ) { vm.change(vm.manual.copy(ev = it)) }
         }
         ZoomHud(vm, Modifier.align(Alignment.BottomCenter))
+        IntroLabel(vm, Modifier.align(Alignment.BottomCenter))
         status.problem?.let {
             Text(
                 it, Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.7f), CircleShape).padding(horizontal = 14.dp, vertical = 7.dp),
@@ -401,6 +404,21 @@ private fun EvSlider(ev: Float, modifier: Modifier, onChange: (Float) -> Unit) {
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, lineHeight = 13.sp
             )
         }
+    }
+}
+
+/** The name of a mode while the picture acts it out. */
+@Composable
+private fun IntroLabel(vm: CameraViewModel, modifier: Modifier) {
+    val label = vm.intro
+    var last by remember { mutableStateOf("") }
+    if (label != null) last = label
+    AnimatedVisibility(label != null && !vm.zoomHud, modifier, fadeIn(tween(180)), fadeOut(tween(280))) {
+        Text(
+            last, Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }.background(Color.Black.copy(alpha = 0.72f), CircleShape)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            Color.White, 14.sp, fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

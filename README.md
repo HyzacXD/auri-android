@@ -9,7 +9,7 @@
 
 - **Formats:** XPan 65:24, 4:3, 3:2, 16:9 and 1:1.
 - **HQ, HQ RAW and Ultra Pixel:** several frames merged for more detail.
-- **Night:** a merged stack, cleaned by a neural network on the GPU, or on the processor where the GPU cannot run it.
+- **Night:** a merged stack, cleaned by a neural network on the NPU, the GPU or the processor, whichever works on the phone.
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.
 - **Authentic Lighting:** keeps natural light and shadow.
@@ -20,6 +20,18 @@
 
 What a phone can do depends on what its maker lets other apps use: RAW, manual exposure, single lenses and the full sensor resolution may be missing.
 Settings → System → "Camera & Iro Capabilities" shows what Auri found.
+
+## Neural processors
+
+Night AI and the depth behind Virtual Aperture can run on the phone's NPU. Auri tries it once in a separate process and only uses it if the results are right and faster.
+
+| Chip | NPU |
+| :--- | :--- |
+| MediaTek Dimensity | In the normal build, for the chips LiteRT supports |
+| Qualcomm Snapdragon | Only when built with `-Pauri.snapdragon`, which adds Qualcomm's own runtime (about 65 MB, Qualcomm's licence) |
+| Samsung Exynos, Google Tensor and others | Not yet; the GPU and the processor do the work |
+
+None of this has been confirmed on a real phone yet.
 
 ## Build
 
