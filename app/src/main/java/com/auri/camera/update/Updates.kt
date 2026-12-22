@@ -22,6 +22,12 @@ data class Release(val versionCode: Int, val versionName: String, val url: Strin
 @Serializable
 private data class UpdateFile(val release: Release? = null, val alpha: Release? = null)
 
+sealed interface UpdateAnswer {
+    data class Newer(val release: Release) : UpdateAnswer
+    data object UpToDate : UpdateAnswer
+    data object NoConnection : UpdateAnswer
+}
+
 /** The only thing in the app that goes online: reads one public file and sends nothing. */
 object Updates {
     private const val TAG = "AuriUpdate"
@@ -41,13 +47,12 @@ object Updates {
             .filter { it.versionCode > versionCode && it.url.startsWith(PAGES) }.maxByOrNull { it.versionCode }
     }
 
-    /** `null` when there is nothing newer or no connection. */
-    suspend fun check(): Release? = withContext(Dispatchers.IO) {
+    suspend fun check(): UpdateAnswer = withContext(Dispatchers.IO) {
         try {
-            newer(read(), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+            newer(read(), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)?.let(UpdateAnswer::Newer) ?: UpdateAnswer.UpToDate
         } catch (e: IOException) {
             Log.i(TAG, "no answer: $e")
-            null
+            UpdateAnswer.NoConnection
         }
     }
 

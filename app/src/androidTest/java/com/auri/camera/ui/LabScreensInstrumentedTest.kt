@@ -270,14 +270,19 @@ class LabScreensInstrumentedTest {
     fun settingsChangeTheRealValues() {
         val grid = settings.showGrid.value
         val algo = settings.normalAlgo.value
+        var checks = 0
         try {
-            rule.setContent { AuriTheme { SettingsScreen(settings, store, { "REPORT TEXT" }, {}, {}, {}) } }
+            rule.setContent { AuriTheme { SettingsScreen(settings, store, { "REPORT TEXT" }, {}, {}, {}, updateStatus = "You're up to date", onCheckNow = { checks++ }) } }
             shot("settings")
             rule.onNodeWithText("Capture Engine").performScrollTo().performClick()
             rule.onAllNodes(hasTextNode(NormalAlgo.PROCESS_ZERO.label)).let { it[it.fetchSemanticsNodes().size - 1].performClick() }
             assertEquals(NormalAlgo.PROCESS_ZERO, settings.normalAlgo.value)
             rule.onNodeWithText("3×3 Composition Grid").performScrollTo().performClick()
             assertEquals(!grid, settings.showGrid.value)
+            rule.onNodeWithText("Check Now").performScrollTo().performClick()
+            assertEquals(1, checks)
+            rule.onNodeWithText("You're up to date").assertIsDisplayed()
+            shot("settings_update")
             rule.onNodeWithText("Camera & Iro Capabilities").performScrollTo().performClick()
             rule.onNodeWithText("REPORT TEXT").performScrollTo().assertIsDisplayed()
             shot("settings_end")

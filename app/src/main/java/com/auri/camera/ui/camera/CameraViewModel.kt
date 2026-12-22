@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.withContext
+import android.os.SystemClock
 import com.auri.camera.engine.UltraHdr
 import com.auri.camera.CrashReport
 import com.auri.camera.AuriApplication
@@ -26,6 +27,7 @@ import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.ml.npu.Npu
 import com.auri.camera.ml.npu.NpuTrialService
 import com.auri.camera.update.Release
+import com.auri.camera.update.UpdateAnswer
 import com.auri.camera.update.Updates
 import com.auri.camera.update.openRelease
 import com.auri.camera.model.AppSettings
@@ -171,10 +173,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startCamera() {
         tryNpuLater()
-        if (!lookedForUpdate) {
-            lookedForUpdate = true
-            viewModelScope.launch {
-                lookForCrash()
+        val now = SystemClock.elapsedRealtime()
+        if (!isLocked && updateSearch?.isActive != true && lookedForUpdateAt.let { it == null || now - it > 3_600_000 }) {
+            lookedForUpdateAt = now
+            updateSearch = viewModelScope.launch {
+                if (!lookedForCrash) {
+                    lookedForCrash = true
+                    lookForCrash()
+                }
                 lookForUpdate()
             }
         }
@@ -222,27 +228,55 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         report = null
     }
 
-    private var lookedForUpdate = false
+    private var lookedForCrash = false
+    private var lookedForUpdateAt: Long? = null
+    private var updateSearch: Job? = null
 
-    /** Once per start. The user hears about it before the first time, in the tour or here. */
+    /**
+     * When the camera opens, at most once an hour: Android often keeps the app in memory, so a new start is rare. The user
+     * hears about it before the first time, in the tour or here.
+     */
     private suspend fun lookForUpdate() {
-        suspend fun idle() {
-            delay(3_000)
-            while (report != null || page != null || sheet != null || toast != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(1_000)
+        suspend fun free() {
+            while (report != null || page != null || sheet != null || toast != null || engine.capture.value.isCapturing || !s.hasCompletedTour.value) delay(300)
         }
-        if (isLocked) return
-        idle()
+        delay(1_500)
+        free()
         if (!s.checkForUpdates.value) return
         if (!s.updateNoticeSeen.value) {
-            show("Auri now checks GitHub for new versions when it opens. You can turn that off in Settings.", 6_000)
+            show("Auri now checks GitHub for new versions when it opens. You can turn that off in Settings.", 5_000)
             s.setUpdateNoticeSeen(true)
-            delay(8_000)
+            delay(4_000)
             if (!s.checkForUpdates.value) return
         }
-        val found = Updates.check() ?: return
+        val found = when (val answer = Updates.check()) {
+            is UpdateAnswer.Newer -> answer.release
+            UpdateAnswer.UpToDate -> null
+            UpdateAnswer.NoConnection -> {
+                lookedForUpdateAt = null
+                return
+            }
+        }
         update = found
-        idle()
+        if (found == null) return
+        free()
         if (s.announce(found.versionCode)) show("Auri ${found.versionName} is out · Tap to get it", 8_000) { openRelease(auri, found) }
+    }
+
+    /** What "Check Now" in the settings found. */
+    var updateStatus by mutableStateOf<String?>(null)
+        private set
+
+    fun checkNow() {
+        if (updateStatus == CHECKING) return
+        updateStatus = CHECKING
+        viewModelScope.launch {
+            updateStatus = when (val answer = Updates.check()) {
+                is UpdateAnswer.Newer -> "${answer.release.versionName} is out".also { update = answer.release }
+                UpdateAnswer.UpToDate -> "You're up to date".also { update = null }
+                UpdateAnswer.NoConnection -> "Could not reach GitHub"
+            }
+        }
     }
 
     // --- tour
@@ -666,5 +700,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         stopTimer()
         if (auri.cameraScreen === this) auri.cameraScreen = null
+    }
+
+    private companion object {
+        const val CHECKING = "Checking…"
     }
 }

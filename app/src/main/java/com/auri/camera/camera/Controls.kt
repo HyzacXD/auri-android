@@ -4,9 +4,7 @@ import android.graphics.Rect
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
-import android.hardware.camera2.params.TonemapCurve
 import android.os.Build
-import com.auri.camera.raw.RawColorScience
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -37,8 +35,8 @@ data class Controls(
     val torch: Boolean = false,
     /** Fires the flash; the viewfinder with this setting meters for it. */
     val flash: Boolean = false,
-    /** One tone curve for the whole picture instead of the vendor's local HDR (Authentic Lighting). */
-    val globalTone: Boolean = false
+    /** Photos without the vendor's heavy HDR processing (Authentic Lighting). Its colours and contrast stay. */
+    val hdrOff: Boolean = false
 ) {
     fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
         b[CaptureRequest.CONTROL_MODE] = CameraMetadata.CONTROL_MODE_AUTO
@@ -51,7 +49,6 @@ data class Controls(
         if (CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in t.oisModes) {
             b[CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE] = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
         }
-        if (globalTone) applyGlobalTone(b, t)
     }
 
     private fun applyZoom(b: CaptureRequest.Builder, t: CameraTraits) {
@@ -115,30 +112,12 @@ data class Controls(
         return arrayOf(MeteringRectangle(r[0] + dx, r[1] + dy, r[2] - r[0], r[3] - r[1], MeteringRectangle.METERING_WEIGHT_MAX - 1))
     }
 
-    private fun applyGlobalTone(b: CaptureRequest.Builder, t: CameraTraits) {
-        when {
-            CameraMetadata.TONEMAP_MODE_PRESET_CURVE in t.toneModes -> {
-                b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_PRESET_CURVE
-                b[CaptureRequest.TONEMAP_PRESET_CURVE] = CameraMetadata.TONEMAP_PRESET_CURVE_SRGB
-            }
-            CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in t.toneModes -> {
-                b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE
-                b[CaptureRequest.TONEMAP_CURVE] = SRGB
-            }
-        }
-    }
-
     companion object {
         /** In the order of `ManualCamParams.wbPresets`; Camera2 has no colour temperature, but these five presets. */
         private val AWB = intArrayOf(
             CameraMetadata.CONTROL_AWB_MODE_AUTO, CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT, CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,
             CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT, CameraMetadata.CONTROL_AWB_MODE_SHADE
         )
-
-        private val SRGB: TonemapCurve by lazy {
-            val points = FloatArray(64) { i -> (i / 2 / 31f).let { x -> val v = x * x; if (i % 2 == 0) v else RawColorScience.linearToSrgb(v) } }
-            TonemapCurve(points, points, points)
-        }
     }
 }
 
@@ -166,7 +145,7 @@ class StillSpec(
     fun apply(b: CaptureRequest.Builder, t: CameraTraits, quirks: PhoneQuirks = PhoneQuirks.current) {
         controls.apply(b, t)
         val merge = quality == StillQuality.MERGE
-        val best = quality == StillQuality.BEST && !controls.globalTone
+        val best = quality == StillQuality.BEST && !controls.hdrOff
         b[CaptureRequest.JPEG_ORIENTATION] = rotation
         b[CaptureRequest.JPEG_QUALITY] = (if (quality == StillQuality.FAST) 95 else 98).coerceAtMost(quirks.maxJpegQuality).toByte()
         if (!plain && (merge || !quirks.ownProcessing)) applyProcessing(b, t, merge, best)
@@ -182,6 +161,18 @@ class StillSpec(
         listOf(noise, CameraMetadata.NOISE_REDUCTION_MODE_FAST).firstOrNull { it in t.noiseModes }?.let { b[CaptureRequest.NOISE_REDUCTION_MODE] = it }
         val edge = if (best) CameraMetadata.EDGE_MODE_HIGH_QUALITY else if (merge) CameraMetadata.EDGE_MODE_OFF else CameraMetadata.EDGE_MODE_FAST
         listOf(edge, CameraMetadata.EDGE_MODE_FAST).firstOrNull { it in t.edgeModes }?.let { b[CaptureRequest.EDGE_MODE] = it }
-        if (best && CameraMetadata.TONEMAP_MODE_HIGH_QUALITY in t.toneModes) b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+        toneMode(t.toneModes, best, controls.hdrOff)?.let { b[CaptureRequest.TONEMAP_MODE] = it }
+    }
+
+    companion object {
+        /**
+         * Never a curve of our own: Android's sRGB curve replaces the one the phone's maker tuned, contrast and colours
+         * included, and photos look washed out. FAST is the maker's curve as the viewfinder shows it. `null`: as the system likes.
+         */
+        internal fun toneMode(available: Collection<Int>, best: Boolean, hdrOff: Boolean): Int? = when {
+            best -> CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+            hdrOff -> CameraMetadata.TONEMAP_MODE_FAST
+            else -> null
+        }.takeIf { it in available }
     }
 }

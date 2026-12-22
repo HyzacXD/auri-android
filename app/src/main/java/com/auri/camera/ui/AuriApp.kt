@@ -89,7 +89,7 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
             "CAMERA" -> CameraScreen(vm)
             Page.SETTINGS.name -> SettingsScreen(
                 vm.settings, vm.library, vm.engine::hardwareReport, { vm.open(Page.FRAMES) },
-                vm::replayIntro, vm::closePage, vm.update, vm::reportProblem
+                vm::replayIntro, vm::closePage, vm.update, vm::reportProblem, vm.updateStatus, vm::checkNow
             )
             Page.FRAMES.name -> {
                 val last by vm.engine.lastPhoto.collectAsStateWithLifecycle()

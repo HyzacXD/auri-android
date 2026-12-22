@@ -282,6 +282,18 @@ class CameraScreenInstrumentedTest {
         }
     }
 
+    /** Asks the real file on GitHub. Any answer will do, but there must be one. */
+    @Test
+    fun checkNowAnswers() {
+        launch()
+        onMain { vm.checkNow() }
+        waitFor { vm.updateStatus.let { it != null && it != "Checking…" } }
+        onMain { vm.open(CameraViewModel.Page.SETTINGS) }
+        waitFor { vm.page == CameraViewModel.Page.SETTINGS }
+        android.util.Log.i("AuriUpdate", "[TEST] ${vm.updateStatus}")
+        assertTrue(vm.updateStatus!!.let { it == "You're up to date" || it.endsWith("is out") || it == "Could not reach GitHub" })
+    }
+
     @Test
     fun tabsMenusSheetsAndPages() {
         launch()

@@ -114,7 +114,7 @@ class CameraEngine(
         set(value) {
             val relit = field.authenticLighting != value.authenticLighting
             field = value
-            if (relit) onCamera { updateBase { it.copy(globalTone = value.authenticLighting) } }
+            if (relit) onCamera { updateBase { it.copy(hdrOff = value.authenticLighting) } }
             live.request()
         }
 
@@ -398,7 +398,7 @@ class CameraEngine(
     private fun localZoom(l: Lens) = lenses.localZoom(_zoom.value.zoom, l, _status.value.macro)
 
     private fun baseFor(l: Lens, r: LensRoute): Controls = Controls(
-        zoom = localZoom(l) * r.zoomAtNative, torch = _status.value.flash == FlashMode.TORCH, globalTone = renderParams.authenticLighting
+        zoom = localZoom(l) * r.zoomAtNative, torch = _status.value.flash == FlashMode.TORCH, hdrOff = renderParams.authenticLighting
     ).withManual(r.camera)
 
     private fun Controls.withManual(c: CameraInfo): Controls {

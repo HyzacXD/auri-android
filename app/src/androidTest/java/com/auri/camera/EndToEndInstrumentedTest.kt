@@ -155,6 +155,41 @@ class EndToEndInstrumentedTest {
         AppSettings.shared.setLight(LightMode.OFF)
     }
 
+    /** Authentic Lighting may deepen a photo, never wash it out: colours stay, contrast does not drop. */
+    @Test
+    fun authenticLightingDoesNotWashOut() {
+        launch<MainActivity>(Intent(context, MainActivity::class.java))
+        fun measure(mode: LightMode): Pair<Double, Double> {
+            onMain { AppSettings.shared.setLight(mode) }
+            waitFor("light") { vm.engine.renderParams.light == mode }
+            Thread.sleep(1_500)
+            shoot(CaptureMode.NORMAL, vm.engine.status.value.isFront)
+            val id = gallery().single { it.mime == "image/jpeg" }.id
+            val b = context.contentResolver.openInputStream(ContentUris.withAppendedId(images, id))!!.use { BitmapFactory.decodeStream(it)!! }
+            val small = android.graphics.Bitmap.createScaledBitmap(b, 90, 120, true).copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            val hsv = FloatArray(3)
+            val light = ArrayList<Double>()
+            var color = 0.0
+            for (y in 0 until 120) for (x in 0 until 90) {
+                val c = small.getPixel(x, y)
+                android.graphics.Color.colorToHSV(c, hsv)
+                color += hsv[1]
+                light += android.graphics.Color.luminance(c).toDouble().let { Math.cbrt(it) }
+            }
+            val mean = light.average()
+            return Math.sqrt(light.sumOf { (it - mean) * (it - mean) } / light.size) to color / light.size
+        }
+        try {
+            val off = measure(LightMode.OFF)
+            val on = measure(LightMode.AUTHENTIC)
+            android.util.Log.i("AuriLight", "[TEST] contrast, colour: off $off, authentic $on")
+            assertTrue("contrast $off $on", on.first > off.first * 0.97)
+            assertTrue("colour $off $on", on.second in off.second * 0.9..off.second * 1.25)
+        } finally {
+            onMain { AppSettings.shared.setLight(LightMode.OFF) }
+        }
+    }
+
     @Test
     fun mergedPhotos() = shootOnBothCameras(CaptureMode.HQ, CaptureMode.UP)
 

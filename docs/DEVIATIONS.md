@@ -74,6 +74,8 @@ emulator computes everything in 32 bits. A simulation with every operation round
   sensor four automatic frames are merged.
 - **Long Exposure uses its own session** with one larger stream. Phones under 7 GB RAM get at most 2560 px on the long side.
 - **Memory:** RAW frames wait in mapped files that are already deleted. Queued photos may hold 1/12 of the RAM (150 to 700 MB) besides iOS's limits of 8 and 14.
+- **Authentic Lighting keeps the phone's own tone curve.** iOS can switch to Apple's global curve. Android offers only a bare sRGB curve
+  instead, which drops the maker's contrast and colours and looks washed out. Photos skip the slow HDR processing (`TONEMAP_MODE_FAST`).
 - **White balance presets** are Camera2's own five modes; it has no colour temperature control.
 - **Tap focus ends when the phone turns by 15 degrees.** Android does not report a changed scene as iOS does.
 - **Front camera photos are mirrored like the viewfinder.** On Android JPEG and viewfinder differ otherwise.
