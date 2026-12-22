@@ -80,31 +80,39 @@ class NpuTrialService : Service() {
         private fun attempt(context: Context, network: NpuNetwork, route: NpuRoute, before: String): String {
             val trial = Npu.trial(context, network, route)
             val file = Npu.file(context, network)
-            var found = "${route.label} trial did not finish"
+            var found = ""
+            fun stage(what: String) = Npu.remark(context, network, "$before${route.label} trial ${Npu.UNFINISHED}: $what")
             var kept = false
             trial.begin()
             try {
-                Npu.remark(context, network, before + found)
+                stage("writing the network")
                 file.parentFile?.listFiles { f -> f.name.startsWith(network.name.lowercase() + "-") && f.name.endsWith(".tflite") && f != file }?.forEach { it.delete() }
                 // Preparing leaves the camera its share; measuring must be fair to both sides
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 if (route == NpuRoute.LITERT && !file.exists()) network.write(context, file)
+                stage("preparing it for the chip")
                 var start = System.nanoTime()
-                Npu.load(context, network, route).use { model ->
-                    val load = millis(start)
+                val input = sample(network)
+                var load = 0f
+                var npu = 0f
+                var whole = false
+                val got = Npu.load(context, network, route).use { model ->
+                    load = millis(start)
+                    stage("running on the NPU")
                     Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
-                    val input = sample(network)
-                    val got = model.run(input)
-                    val npu = (0..2).minOf { start = System.nanoTime(); model.run(input); millis(start) }
-                    InferenceEngines.init(context)
-                    val expected = onProcessor(network, input)
-                    val cpu = (0..1).minOf { start = System.nanoTime(); onProcessor(network, input); millis(start) }
-                    val error = difference(network, got, expected)
-                    kept = error < 1 && npu < cpu * 0.9f
-                    trial.decide(if (kept) GpuTrial.Verdict.FAST else GpuTrial.Verdict.REJECTED, npu)
-                    found = "%s %.0f ms, processor %.0f ms, error %.2f of the limit, %s, prepared in %.1f s"
-                        .format(Locale.US, route.label, npu, cpu, error, if (model.isWholeOnNpu) "complete" else "in part", load / 1000)
+                    whole = model.isWholeOnNpu
+                    model.run(input).also { npu = (0..2).minOf { start = System.nanoTime(); model.run(input); millis(start) } }
                 }
+                // Only now, so that both never need memory at the same time
+                stage("comparing with the processor")
+                InferenceEngines.init(context)
+                val expected = onProcessor(network, input)
+                val cpu = (0..1).minOf { start = System.nanoTime(); onProcessor(network, input); millis(start) }
+                val error = difference(network, got, expected)
+                kept = error < 1 && npu < cpu * 0.9f
+                trial.decide(if (kept) GpuTrial.Verdict.FAST else GpuTrial.Verdict.REJECTED, npu)
+                found = "%s %.0f ms, processor %.0f ms, error %.2f of the limit, %s, prepared in %.1f s"
+                    .format(Locale.US, route.label, npu, cpu, error, if (whole) "complete" else "in part", load / 1000)
             } catch (e: Throwable) {
                 Log.e(TAG, network.label, e)
                 trial.decide(GpuTrial.Verdict.REJECTED)

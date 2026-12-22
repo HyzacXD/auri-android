@@ -89,6 +89,8 @@ internal enum class NpuNetwork(val label: String) {
  */
 internal object Npu {
     private const val TAG = "AuriNpu"
+    /** In the note while a trial runs, and for good when its process died. */
+    const val UNFINISHED = "did not finish"
 
     /** Stands in for the NPU in tests. */
     internal var simulated: ((File) -> NpuModel)? = null
@@ -154,7 +156,7 @@ internal object Npu {
     /** Kept for the report in the settings. */
     fun remark(context: Context, network: NpuNetwork, text: String) {
         Log.i(TAG, "${network.label}: $text")
-        runCatching { note(context, network).writeText(text) }
+        runCatching { note(context, network).also { it.parentFile?.mkdirs() }.writeText(text) }
     }
 
     /** `null` when the NPU is not to be used. Whoever gets a session must [Session.close] it. */
@@ -230,6 +232,7 @@ internal object Npu {
             }
             val why = runCatching { note(context, network).readText() }.getOrNull()
             "\n  ${network.label}: $state" + if (why == null) "" else " · $why"
-        }
+        } + if (NpuNetwork.entries.any { UNFINISHED in runCatching { note(context, it).readText() }.getOrDefault("") })
+            TrialEnd.describe(context)?.let { "\n  Last trial ended: $it" }.orEmpty() else ""
     }
 }

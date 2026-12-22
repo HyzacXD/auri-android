@@ -314,11 +314,12 @@ private fun Touches(vm: CameraViewModel) = Box(
             var zoom = 0.0
             var moved = Offset.Zero
             var held = false
+            // After a stutter the finger may be up already: its event gets a moment to arrive before a tap counts as a hold
             while (true) {
                 val event = try {
                     val left = 450 - (System.currentTimeMillis() - downTime(down.uptimeMillis))
                     if (pinch || held || moved.getDistance() > slop) awaitPointerEvent()
-                    else withTimeout(left.coerceAtLeast(1)) { awaitPointerEvent() }
+                    else withTimeout(left.coerceAtLeast(60)) { awaitPointerEvent() }
                 } catch (_: PointerEventTimeoutCancellationException) {
                     held = true
                     vm.lockFocus(down.position, size.width.toFloat(), size.height.toFloat())

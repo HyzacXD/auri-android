@@ -152,6 +152,25 @@ class NpuModelsInstrumentedTest {
         assertFalse("still there", alive())
     }
 
+    /** A driver that crashes takes only the trial's process along, and the settings tell what happened. */
+    @Test
+    fun crashOfTheTrialIsExplained() {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        fun pid() = manager.runningAppProcesses.find { it.processName.endsWith(":npu") }?.pid
+        context.startService(Intent(context, NpuTrialService::class.java))
+        val end = SystemClock.uptimeMillis() + 10_000
+        var victim: Int? = null
+        while (victim == null && SystemClock.uptimeMillis() < end) victim = pid()
+        android.system.Os.kill(victim!!, android.system.OsConstants.SIGSEGV)
+        Npu.simulated = { throw AssertionError("not used") }
+        Npu.remark(context, NpuNetwork.DEPTH, "LiteRT trial ${Npu.UNFINISHED}: preparing it for the chip")
+        while ("native" !in Npu.report(context) && SystemClock.uptimeMillis() < end + 5_000) SystemClock.sleep(100)
+        val report = Npu.report(context)
+        Log.i("AuriNpu", "[TEST] $report")
+        assertTrue(report, "preparing it for the chip" in report && "crash in native code 11" in report)
+        assertTrue(report, "SIGSEGV" in report)
+    }
+
     @Test
     fun librariesLoadThroughLinks() {
         val library = File(context.applicationInfo.nativeLibraryDir, "liblitert_jni.so")
