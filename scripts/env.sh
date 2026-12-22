@@ -16,7 +16,10 @@ unset _AURI_TOOLCHAIN
 # One build at a time across all worktrees, so parallel lanes cannot exhaust memory. Always call `gradle`, not ./gradlew.
 gradle() {
     mkdir -p "${HOME}/.cache/auri"
-    flock "${HOME}/.cache/auri/gradle.lock" "${GRADLE_HOME}/bin/gradle" "$@"
+    # In a box of its own where systemd offers one: a build out of memory then ends alone, not the terminal with it
+    local box=()
+    systemd-run --user --scope -q true 2>/dev/null && box=(systemd-run --user --scope -q -p "MemoryMax=${AURI_BUILD_MB:-6000}M")
+    flock "${HOME}/.cache/auri/gradle.lock" "${box[@]}" "${GRADLE_HOME}/bin/gradle" "$@"
 }
 export -f gradle
 
