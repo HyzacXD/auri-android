@@ -316,7 +316,11 @@ class ApertureDepthEstimator(
         private const val STILL_EDGE = 1536
         private const val FACE_EDGE = 480
 
-        val shared: ApertureDepthEstimator by lazy { ApertureDepthEstimator() }
+        /** Set by the app before the first use of [shared]. */
+        @Volatile
+        internal var sharedModel: () -> DepthModel = { OnnxDepthModel() }
+
+        val shared: ApertureDepthEstimator by lazy { ApertureDepthEstimator(sharedModel()) }
 
         /** Pixels of a [w] x [h] picture after [quarterTurnsCW] clockwise quarter turns. */
         internal fun rotate(px: IntArray, w: Int, h: Int, quarterTurnsCW: Int): IntArray {

@@ -15,8 +15,8 @@ android {
         applicationId = "com.xpanleica.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20001
-        versionName = "1.0.0-beta1"
+        versionCode = 20002
+        versionName = "1.0.0-beta2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -67,10 +67,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -86,9 +82,21 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // LiteRT looks for the NPU libraries by file name in the app's library folder, so they must be unpacked
+            useLegacyPackaging = true
+            // Backends and DSP generations that LiteRT does not use here
+            excludes += listOf("**/libQnnGpu.so", "**/libQnnDsp*.so", "**/libQnnHtpV85*.so")
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
 }
 
@@ -122,6 +130,12 @@ dependencies {
 
     // On-device inference (ONNX Runtime & bundled ML Kit — no runtime network required)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // Neural processors: LiteRT with the plugins that compile a model on the phone itself
+    implementation("com.google.ai.edge.litert:litert:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.5.0")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.5.0")
+    // Qualcomm's own runtime makes the app some 65 MB larger: only for the Snapdragon release
+    if (providers.gradleProperty("auri.snapdragon").isPresent) implementation("com.qualcomm.qti:qnn-runtime:2.53.0")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 

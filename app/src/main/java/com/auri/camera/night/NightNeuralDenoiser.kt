@@ -10,6 +10,9 @@ import com.auri.camera.gpu.Gpu
 import com.auri.camera.ml.FloatTensor
 import com.auri.camera.ml.InferenceEngine
 import com.auri.camera.ml.InferenceEngines
+import com.auri.camera.ml.npu.Npu
+import com.auri.camera.ml.npu.NpuNetwork
+import com.auri.camera.ml.npu.NpuTrialService
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
@@ -19,7 +22,8 @@ import kotlin.math.max
 
 /**
  * Runs the night network (`iro_night_denoise.onnx`, 0.85 M weights, written by `scripts/night_denoise_to_onnx.py`) for
- * [NightDenoiseCore]: on the GPU where it proved itself ([GpuTrial]), otherwise or when that fails on the CPU.
+ * [NightDenoiseCore]: on the NPU or the GPU where they proved themselves ([Npu], [GpuTrial]), otherwise or when those
+ * fail on the CPU.
  * Architecture and starting weights: cszn/KAIR, MIT.
  */
 internal class NightNeuralDenoiser(private val context: Context, private val engine: () -> InferenceEngine) {
@@ -37,11 +41,19 @@ internal class NightNeuralDenoiser(private val context: Context, private val eng
         val start = SystemClock.elapsedRealtime()
         val trial = trial ?: newTrial().also { trial = it }
         var network: NightGpuNetwork? = null
+        var npu = Npu.open(context, NpuNetwork.NIGHT)
+        // A quarter of a tile was timed on the GPU
+        if (npu != null && trial.verdict != GpuTrial.Verdict.REJECTED && trial.millis > 0 && trial.millis * 4 < npu.millis) {
+            npu.close()
+            npu = null
+        }
         try {
-            if (trial.verdict == GpuTrial.Verdict.UNKNOWN) attempt(trial, gpu)
+            if (npu == null && trial.verdict == GpuTrial.Verdict.UNKNOWN) attempt(trial, gpu)
             // The CPU's own check waits until the CPU is needed
             val cpu = NightDenoiseCore.Inference { input, n -> if (isUsable()) run(input, n) else null }
             val runners = ArrayList<NightDenoiseCore.Inference>()
+            val onNpu = npu?.let { n -> NightDenoiseCore.Inference { input, _ -> npuTile(n, input) } }
+            onNpu?.let(runners::add)
             if (trial.verdict == GpuTrial.Verdict.FAST || trial.verdict == GpuTrial.Verdict.EXACT) {
                 trial.begin()
                 network = guarded { open(gpu, trial.verdict == GpuTrial.Verdict.EXACT) }
@@ -53,22 +65,29 @@ internal class NightNeuralDenoiser(private val context: Context, private val eng
                 if (network == null) trial.decide(GpuTrial.Verdict.REJECTED)
             }
             runners.add(cpu)
-            lastRunner = if (network != null) "gpu" else "cpu"
+            val names = runners.map { if (it === onNpu) "npu" else if (it === cpu) "cpu" else "gpu" }
+            lastRunner = names.first()
             val done = NightDenoiseCore.denoise(source, dst, noise, amount, runners) { failed ->
-                if (failed !== cpu) {
-                    Log.w(TAG, "GPU failed during a photo, the CPU continues")
-                    lastRunner = "gpu, then cpu"
-                    trial.decide(GpuTrial.Verdict.REJECTED)
+                val next = names.getOrNull(runners.indexOf(failed) + 1)
+                if (next != null) {
+                    Log.w(TAG, "$lastRunner failed during a photo, $next continues")
+                    lastRunner += ", then $next"
                 }
+                if (failed === onNpu) npu?.reject("wrong result in a photo") else if (failed !== cpu) trial.decide(GpuTrial.Verdict.REJECTED)
             }
             Log.i(TAG, "night network: $lastRunner, ${SystemClock.elapsedRealtime() - start} ms")
             return done
         } finally {
+            npu?.close()
             guarded { network?.close() }
             trial.end()
             engine().unload(MODEL)
         }
     }
+
+    private fun npuTile(npu: Npu.Session, input: FloatArray): FloatArray? =
+        npu.run(NpuTrialService.channelsLast(input, NightDenoiseCore.INPUT_CHANNELS))
+            ?.let { NpuTrialService.channelsFirst(it, NightDenoiseCore.OUTPUT_CHANNELS) }
 
     // MARK: - GPU
 

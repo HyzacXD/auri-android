@@ -7,6 +7,10 @@ import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.ml.InferenceEngines
+import com.auri.camera.ml.npu.LiteRtModel
+import com.auri.camera.ml.npu.Npu
+import com.auri.camera.ml.npu.NpuNetwork
+import com.auri.camera.ml.npu.TfliteGraph
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.nio.FloatBuffer
 import java.util.Random
 import kotlin.math.abs
@@ -181,6 +186,42 @@ class NightAccumulatorInstrumentedTest {
         } finally {
             val source = context.assets.open("shaders/$shader").use { it.readBytes().decodeToString() }
             GpuContext.stills.run { registerShader(shader, source) }
+        }
+    }
+
+    @Test
+    fun photoOnTheNpuEqualsThePhotoAfterItFailed() {
+        val network = NpuNetwork.NIGHT
+        val (expected, runner, _) = denoiseWithTrustedGpu()
+        assertEquals("gpu", runner)
+        try {
+            Npu.simulated = { LiteRtModel.onCpu(it) }
+            network.write(context, Npu.file(context, network))
+            Npu.trial(context, network).decide(GpuTrial.Verdict.FAST, 30f)
+            val (onNpu, first, gpu) = denoiseWithTrustedGpu()
+            assertEquals("npu", first)
+            assertEquals(GpuTrial.Verdict.FAST, gpu.verdict)
+            assertEquals(GpuTrial.Verdict.FAST, Npu.trial(context, network).verdict)
+            assertTrue(onNpu.indices.maxOf { abs(onNpu[it] - expected[it]) } < 0.02f)
+
+            // Much slower than the GPU: leave it alone
+            Npu.trial(context, network).decide(GpuTrial.Verdict.FAST, 9000f)
+            assertEquals("gpu", denoiseWithTrustedGpu().second)
+
+            // A driver that returns zeros: the photo must come out right all the same
+            Npu.trial(context, network).decide(GpuTrial.Verdict.FAST, 30f)
+            val g = TfliteGraph()
+            val x = g.input(1, 256, 256, 13)
+            g.write(Npu.file(context, network), x, g.conv(x, g.const(12, 1, 1, 13) { }, g.const(12) { }))
+            val (saved, both, still) = denoiseWithTrustedGpu()
+            assertEquals("npu, then gpu", both)
+            assertEquals("the GPU is not to blame", GpuTrial.Verdict.FAST, still.verdict)
+            assertEquals(GpuTrial.Verdict.REJECTED, Npu.trial(context, network).verdict)
+            assertTrue(saved.indices.maxOf { abs(saved[it] - expected[it]) } < 1e-4f)
+            assertEquals("gpu", denoiseWithTrustedGpu().second)
+        } finally {
+            Npu.simulated = null
+            File(context.noBackupFilesDir, "npu").deleteRecursively()
         }
     }
 

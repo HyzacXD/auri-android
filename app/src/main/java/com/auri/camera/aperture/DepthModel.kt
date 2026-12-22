@@ -1,17 +1,59 @@
 package com.auri.camera.aperture
 
+import android.content.Context
 import com.auri.camera.ml.FloatTensor
 import com.auri.camera.ml.InferenceEngine
 import com.auri.camera.ml.InferenceEngines
 import com.auri.camera.ml.InferenceException
+import com.auri.camera.ml.npu.Npu
+import com.auri.camera.ml.npu.NpuNetwork
 
-/** Estimates relative inverse depth from one picture. An NPU version can replace the default without other changes. */
+/** Estimates relative inverse depth from one picture. */
 interface DepthModel {
     /** Loads the model ahead of the first use. Blocking; throws when it cannot be loaded. */
     fun warmUp()
 
     /** [argb]: opaque sRGB pixels, row 0 = top. Blocking. */
     fun predict(argb: IntArray, width: Int, height: Int): ApertureDepthMap
+}
+
+/** On the NPU where it proved itself ([Npu]), otherwise or when that fails through [other]. */
+internal class NpuDepthModel(private val context: Context, private val other: DepthModel = OnnxDepthModel()) : DepthModel {
+    private var npu: Npu.Session? = null
+    private var asked = 0L
+
+    /** The trial may end while the app runs, so ask again now and then. */
+    private fun session(): Npu.Session? {
+        val now = System.nanoTime()
+        if (npu == null && (asked == 0L || now - asked > 5_000_000_000)) {
+            asked = now
+            npu = Npu.open(context, NpuNetwork.DEPTH)
+        }
+        return npu
+    }
+
+    @Synchronized
+    override fun warmUp() {
+        if (session() == null) other.warmUp()
+    }
+
+    @Synchronized
+    override fun predict(argb: IntArray, width: Int, height: Int): ApertureDepthMap {
+        if (width == ApertureDepthEstimator.INPUT_WIDTH && height == ApertureDepthEstimator.INPUT_HEIGHT) session()?.let { npu ->
+            val x = FloatArray(argb.size * 3)
+            for (i in argb.indices) for (c in 0..2) x[3 * i + c] = ((argb[i] shr (16 - 8 * c) and 255) / 255f - MEAN[c]) / DEVIATION[c]
+            val out = npu.run(x)
+            if (out != null && out.size == argb.size && out.all { it.isFinite() }) return ApertureDepthMap(width, height, out)
+            if (out != null) npu.reject("no depth in the result")
+            this.npu = null
+        }
+        return other.predict(argb, width, height)
+    }
+
+    private companion object {
+        val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+        val DEVIATION = floatArrayOf(0.229f, 0.224f, 0.225f)
+    }
 }
 
 /** Depth Anything V2 Small through the shared ONNX Runtime engine. Width and height must be multiples of 14. */

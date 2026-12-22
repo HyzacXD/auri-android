@@ -1,0 +1,200 @@
+package com.auri.camera.ml.npu
+
+import android.app.ActivityManager
+import android.content.Intent
+import android.graphics.Color
+import android.os.SystemClock
+import android.system.Os
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.auri.camera.aperture.ApertureDepthEstimator
+import com.auri.camera.aperture.ApertureDepthMap
+import com.auri.camera.aperture.DepthModel
+import com.auri.camera.aperture.NpuDepthModel
+import com.auri.camera.aperture.OnnxDepthModel
+import com.auri.camera.ml.InferenceEngines
+import com.auri.camera.night.GpuTrial
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/**
+ * No NPU here: LiteRT runs the converted networks on the processor. That proves that they compute what the app's own
+ * networks compute, which is what the NPU is later measured against.
+ */
+@RunWith(AndroidJUnit4::class)
+class NpuModelsInstrumentedTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dir = File(context.cacheDir, "npu-test")
+
+    private val state = File(context.noBackupFilesDir, "npu")
+
+    @Before
+    fun setUp() {
+        clean()
+    }
+
+    @After
+    fun clean() {
+        Npu.simulated = null
+        dir.deleteRecursively()
+        state.deleteRecursively()
+    }
+
+    private fun check(network: NpuNetwork) {
+        InferenceEngines.init(context)
+        val file = File(dir, "$network.tflite")
+        var t = System.nanoTime()
+        network.write(context, file)
+        val written = (System.nanoTime() - t) / 1_000_000
+        val input = NpuTrialService.sample(network)
+        val expected = NpuTrialService.onProcessor(network, input)
+        InferenceEngines.shared.unload(InferenceEngines.MODEL_DEPTH_ANYTHING)
+        val got = LiteRtModel.onCpu(file).use { model ->
+            t = System.nanoTime()
+            model.run(input)
+        }
+        val error = NpuTrialService.difference(network, got, expected)
+        val worst = got.indices.maxOf { kotlin.math.abs(got[it] - expected[it]) }
+        Log.i("AuriNpu", "[TEST] $network: ${file.length()} bytes in $written ms, run ${(System.nanoTime() - t) / 1_000_000} ms, " +
+            "error $error, worst $worst of ${expected.min()}..${expected.max()}")
+        // Float32 on both sides: far closer than the limit for half precision
+        assertTrue("$network: error $error, worst $worst", error < 0.05f)
+        assertTrue(dir.list().orEmpty().none { it.endsWith(".part") })
+    }
+
+    @Test
+    fun nightNetworkSurvivesConversion() = check(NpuNetwork.NIGHT)
+
+    @Test
+    fun depthNetworkSurvivesConversion() = check(NpuNetwork.DEPTH)
+
+    @Test
+    fun wrongResultsAreNotAccepted() {
+        val expected = FloatArray(1000) { it / 100f }
+        for (n in NpuNetwork.entries) {
+            assertEquals(0f, NpuTrialService.difference(n, expected.clone(), expected))
+            assertTrue(NpuTrialService.difference(n, FloatArray(1000), expected) > 1)
+            assertTrue(NpuTrialService.difference(n, expected.reversedArray(), expected) > 1)
+            assertTrue(NpuTrialService.difference(n, FloatArray(1000) { Float.NaN }, expected) > 1)
+            assertTrue(NpuTrialService.difference(n, FloatArray(10), expected) > 1)
+        }
+    }
+
+    @Test
+    fun phoneWithoutNpuKeepsItsWay() {
+        assertNull(NpuVendor.of(context))
+        for (n in NpuNetwork.entries) assertNull(Npu.open(context, n))
+        assertTrue(Npu.report(context).startsWith("NPU: not used"))
+        NpuTrialService.startIfNeeded(context)
+        for (n in NpuNetwork.entries) assertEquals(GpuTrial.Verdict.UNKNOWN, Npu.trial(context, n).verdict)
+    }
+
+    /** Lets the trial accept [network] on a pretended NPU, whatever this computer's speed. */
+    private fun accept(network: NpuNetwork) {
+        Npu.simulated = { LiteRtModel.onCpu(it) }
+        network.write(context, Npu.file(context, network))
+        Npu.trial(context, network).decide(GpuTrial.Verdict.FAST, 30f)
+    }
+
+    @Test
+    fun trialDecidesOnceAndExplainsItself() {
+        var loads = 0
+        Npu.simulated = { LiteRtModel.onCpu(it).also { loads++ } }
+        repeat(2) { NpuTrialService.attempt(context, NpuNetwork.NIGHT) }
+        assertEquals(1, loads)
+        val verdict = Npu.trial(context, NpuNetwork.NIGHT).verdict
+        val report = Npu.report(context)
+        Log.i("AuriNpu", "[TEST] $verdict\n$report")
+        // The same arithmetic on the same processor: right, but not necessarily faster
+        assertTrue(verdict != GpuTrial.Verdict.UNKNOWN)
+        assertTrue(report, "error 0.0" in report && "ms, processor" in report)
+        assertEquals("only an accepted file stays", verdict == GpuTrial.Verdict.FAST, Npu.file(context, NpuNetwork.NIGHT).exists())
+    }
+
+    @Test
+    fun brokenDriverIsRejectedAndLeavesNothingBehind() {
+        Npu.simulated = { throw UnsatisfiedLinkError("no driver") }
+        NpuTrialService.attempt(context, NpuNetwork.NIGHT)
+        assertEquals(GpuTrial.Verdict.REJECTED, Npu.trial(context, NpuNetwork.NIGHT).verdict)
+        assertTrue("no driver" in Npu.report(context))
+        assertFalse(Npu.file(context, NpuNetwork.NIGHT).exists())
+        assertNull(Npu.open(context, NpuNetwork.NIGHT))
+    }
+
+    @Test
+    fun trialThatKeepsCrashingIsNotRepeated() {
+        Npu.simulated = { throw AssertionError("must not be loaded") }
+        repeat(GpuTrial.MAX_UNFINISHED) { Npu.trial(context, NpuNetwork.DEPTH).begin() }
+        assertEquals(GpuTrial.Verdict.REJECTED, Npu.trial(context, NpuNetwork.DEPTH).verdict)
+        assertNull(Npu.open(context, NpuNetwork.DEPTH))
+    }
+
+    @Test
+    fun trialProcessStartsAndEnds() {
+        context.startService(Intent(context, NpuTrialService::class.java))
+        val end = SystemClock.uptimeMillis() + 10_000
+        fun alive() = context.getSystemService(ActivityManager::class.java).runningAppProcesses.any { it.processName.endsWith(":npu") }
+        var seen = false
+        while (SystemClock.uptimeMillis() < end && !(seen && !alive())) {
+            seen = seen || alive()
+            SystemClock.sleep(20)
+        }
+        assertTrue("never started", seen)
+        assertFalse("still there", alive())
+    }
+
+    @Test
+    fun librariesLoadThroughLinks() {
+        val library = File(context.applicationInfo.nativeLibraryDir, "liblitert_jni.so")
+        assertTrue("libraries are not unpacked", library.exists())
+        dir.mkdirs()
+        val link = File(dir, library.name)
+        Os.symlink(library.path, link.path)
+        assertEquals(listOf(library.name), dir.listFiles().orEmpty().filter { it.isFile }.map { it.name })
+        System.load(link.path)
+    }
+
+    private fun picture() = IntArray(ApertureDepthEstimator.INPUT_WIDTH * ApertureDepthEstimator.INPUT_HEIGHT) {
+        val y = it / ApertureDepthEstimator.INPUT_WIDTH
+        val x = it % ApertureDepthEstimator.INPUT_WIDTH
+        if (x in 200..300 && y in 150..340) Color.rgb(180, 60, 40) else Color.rgb(90 + y / 4, 100 + y / 5, 160 - y / 5)
+    }
+
+    /** The other way must stay untouched while the NPU works, and take over when it stops. */
+    private class Count(val inner: DepthModel) : DepthModel {
+        var used = 0
+        override fun warmUp() = Unit
+        override fun predict(argb: IntArray, width: Int, height: Int) = inner.predict(argb, width, height).also { used++ }
+    }
+
+    @Test
+    fun depthMovesToTheNpuAndBack() {
+        InferenceEngines.init(context)
+        val w = ApertureDepthEstimator.INPUT_WIDTH
+        val h = ApertureDepthEstimator.INPUT_HEIGHT
+        val other = Count(OnnxDepthModel())
+        accept(NpuNetwork.DEPTH)
+        val onNpu = NpuDepthModel(context, other).apply { warmUp() }.predict(picture(), w, h)
+        assertEquals(0, other.used)
+        val expected = other.predict(picture(), w, h)
+        InferenceEngines.shared.unload(InferenceEngines.MODEL_DEPTH_ANYTHING)
+        assertTrue(expected.values.max() - expected.values.min() > 0.5f)
+        assertTrue(NpuTrialService.difference(NpuNetwork.DEPTH, onNpu.values, expected.values) < 0.05f)
+
+        Npu.simulated = { throw IllegalStateException("gone") }
+        val constant = object : DepthModel {
+            override fun warmUp() = Unit
+            override fun predict(argb: IntArray, width: Int, height: Int) = ApertureDepthMap(1, 1, floatArrayOf(7f))
+        }
+        assertEquals(7f, NpuDepthModel(context, constant).predict(picture(), w, h).values[0])
+        assertEquals(GpuTrial.Verdict.REJECTED, Npu.trial(context, NpuNetwork.DEPTH).verdict)
+    }
+}

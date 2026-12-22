@@ -1,0 +1,200 @@
+package com.auri.camera.ml.npu
+
+import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.system.Os
+import android.util.Log
+import com.auri.camera.BuildConfig
+import com.auri.camera.aperture.ApertureDepthEstimator
+import com.auri.camera.night.GpuTrial
+import com.auri.camera.night.NightDenoiseCore
+import com.auri.camera.night.NightNeuralDenoiser
+import java.io.File
+import java.nio.channels.FileChannel
+
+/** Chips whose neural processor LiteRT can use from an ordinary app. */
+internal enum class NpuVendor(val label: String, private val makers: List<String>, private val libraries: List<String>, private val needed: List<String>) {
+    MEDIATEK("MediaTek", listOf("mediatek", "mtk"), listOf("libLiteRt.*_MediaTek\\.so"), emptyList()),
+    /** Needs Qualcomm's own runtime inside the app as well. */
+    QUALCOMM("Qualcomm", listOf("qualcomm", "qti"), listOf("libLiteRt.*_Qualcomm\\.so", "libQnn.*\\.so"), listOf("libQnnHtp.so", "libQnnSystem.so"));
+
+    fun isMaker(name: String) = name.lowercase() in makers
+
+    private fun own(context: Context): List<File> =
+        File(context.applicationInfo.nativeLibraryDir).listFiles().orEmpty().filter { f -> libraries.any { Regex(it).matches(f.name) } }
+
+    fun isInstalled(context: Context): Boolean {
+        val names = own(context).map { it.name }
+        return names.any { "Dispatch" in it } && names.any { "CompilerPlugin" in it } && names.containsAll(needed)
+    }
+
+    /** LiteRT takes the first vendor library it finds in a folder, so each vendor gets a folder of links to its own ones. */
+    fun libraryFolder(context: Context): File {
+        val folder = File(context.noBackupFilesDir, "npu/lib-$name-${Process.myPid()}")
+        val siblings = folder.parentFile?.listFiles { f -> f.name.startsWith("lib-") && !File("/proc/${f.name.substringAfterLast('-')}").exists() }
+        siblings?.forEach { it.deleteRecursively() }
+        folder.mkdirs()
+        for (library in own(context)) {
+            // The installed folder changes its name with every update
+            val link = File(folder, library.name)
+            if (runCatching { Os.readlink(link.path) }.getOrNull() == library.path) continue
+            link.delete()
+            Os.symlink(library.path, link.path)
+        }
+        return folder
+    }
+
+    companion object {
+        fun of(context: Context): NpuVendor? {
+            if (Build.VERSION.SDK_INT < 31 || Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a") return null
+            return entries.find { it.isMaker(Build.SOC_MANUFACTURER) && it.isInstalled(context) }
+        }
+    }
+}
+
+/** A network that can move to the NPU. */
+internal enum class NpuNetwork(val label: String) {
+    NIGHT("Night AI"), DEPTH("Depth");
+
+    /** Writes the network in LiteRT's format. */
+    fun write(context: Context, file: File) = when (this) {
+        NIGHT -> NpuModels.writeNight(context.assets.open(NightNeuralDenoiser.MODEL).use { it.readBytes() }, NightDenoiseCore.TILE / 2, file)
+        DEPTH -> {
+            val data = context.assets.openFd("$DEPTH_MODEL.onnx_data").use { fd ->
+                fd.createInputStream().use { it.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length) }
+            }
+            val graph = context.assets.open("$DEPTH_MODEL.onnx").use { it.readBytes() }
+            NpuModels.writeDepth(graph, data, ApertureDepthEstimator.INPUT_WIDTH, ApertureDepthEstimator.INPUT_HEIGHT, file)
+        }
+    }
+
+    private companion object {
+        const val DEPTH_MODEL = "leica_engine/depth/model_fp16"
+    }
+}
+
+/**
+ * Networks on the phone's neural processor. NPUs and their drivers differ even more than GPUs, so a network runs there
+ * only after [NpuTrialService] saw it agree with the processor and beat it, in a process of its own. Until then, and
+ * whenever something fails, callers keep the way they had: GPU or processor.
+ */
+internal object Npu {
+    private const val TAG = "AuriNpu"
+
+    /** Stands in for the NPU in tests. */
+    internal var simulated: ((File) -> LiteRtModel)? = null
+
+    fun isPresent(context: Context) = simulated != null || NpuVendor.of(context) != null
+
+    /** Loads [file] on the NPU, or throws. */
+    fun load(context: Context, file: File): LiteRtModel =
+        simulated?.invoke(file) ?: LiteRtModel.onNpu(context, checkNotNull(NpuVendor.of(context)), file, cache(context))
+
+    private fun folder(context: Context) = File(context.noBackupFilesDir, "npu")
+    fun file(context: Context, network: NpuNetwork) = File(folder(context), "${network.name.lowercase()}-${BuildConfig.VERSION_CODE}.tflite")
+    fun cache(context: Context) = File(folder(context), "compiled")
+
+    /** What the trial found out; read again on every call because another process writes it. */
+    fun trial(context: Context, network: NpuNetwork): GpuTrial {
+        val file = File(folder(context), "${network.name.lowercase()}.txt")
+        val store = object : GpuTrial.Store {
+            override fun get() = runCatching { file.readText() }.getOrNull()
+            override fun put(value: String) {
+                file.parentFile?.mkdirs()
+                val part = File(file.path + ".part")
+                part.outputStream().use {
+                    it.write(value.toByteArray())
+                    it.fd.sync()
+                }
+                part.renameTo(file)
+            }
+        }
+        return GpuTrial(store, "${chip()}, ${Build.FINGERPRINT}, ${BuildConfig.VERSION_CODE}")
+    }
+
+    fun chip(): String = if (Build.VERSION.SDK_INT < 31) Build.HARDWARE else "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}"
+
+    private fun note(context: Context, network: NpuNetwork) = File(folder(context), "${network.name.lowercase()}-note.txt")
+
+    /** Kept for the report in the settings. */
+    fun remark(context: Context, network: NpuNetwork, text: String) {
+        Log.i(TAG, "${network.label}: $text")
+        runCatching { note(context, network).writeText(text) }
+    }
+
+    /** `null` when the NPU is not to be used. Whoever gets a session must [Session.close] it. */
+    fun open(context: Context, network: NpuNetwork): Session? {
+        if (!isPresent(context)) return null
+        val trial = trial(context, network)
+        val file = file(context, network)
+        if (trial.verdict != GpuTrial.Verdict.FAST || !file.exists()) return null
+        return try {
+            trial.begin()
+            val model = load(context, file)
+            Session(context, network, trial, model)
+        } catch (e: Throwable) {
+            reject(context, network, trial, e)
+            null
+        }
+    }
+
+    private fun reject(context: Context, network: NpuNetwork, trial: GpuTrial, e: Throwable) {
+        Log.e(TAG, network.label, e)
+        trial.decide(GpuTrial.Verdict.REJECTED)
+        trial.end()
+        remark(context, network, "failed in use: $e")
+    }
+
+    class Session internal constructor(
+        private val context: Context, private val network: NpuNetwork, private val trial: GpuTrial, private val model: LiteRtModel
+    ) : AutoCloseable {
+        /** Milliseconds of one run during the trial. */
+        val millis get() = trial.millis
+        private var closed = false
+        private var proven = false
+
+        /** `null` when it failed; the NPU is then left alone until the next update. */
+        @Synchronized
+        fun run(input: FloatArray): FloatArray? {
+            if (closed) return null
+            return try {
+                // A driver that crashes the app leaves the note from [open] behind. The viewfinder runs too often to
+                // write one each time, and never closes its session.
+                model.run(input).also { if (network == NpuNetwork.DEPTH && !proven) trial.end().also { proven = true } }
+            } catch (e: Throwable) {
+                reject(context, network, trial, e)
+                close()
+                null
+            }
+        }
+
+        /** The result was wrong. */
+        fun reject(reason: String) {
+            reject(context, network, trial, IllegalStateException(reason))
+            close()
+        }
+
+        @Synchronized
+        override fun close() {
+            if (closed) return
+            closed = true
+            trial.end()
+            runCatching { model.close() }
+        }
+    }
+
+    /** For the settings: what runs where, and why. */
+    fun report(context: Context): String {
+        if (!isPresent(context)) return "NPU: not used on this phone (${chip()})"
+        return "NPU: ${NpuVendor.of(context)?.label} (${chip()})" + NpuNetwork.entries.joinToString("") { network ->
+            val state = when (trial(context, network).verdict) {
+                GpuTrial.Verdict.FAST, GpuTrial.Verdict.EXACT -> "on NPU"
+                GpuTrial.Verdict.REJECTED -> "not on NPU"
+                GpuTrial.Verdict.UNKNOWN -> "not tested yet"
+            }
+            val why = runCatching { note(context, network).readText() }.getOrNull()
+            "\n  ${network.label}: $state" + if (why == null) "" else " · $why"
+        }
+    }
+}

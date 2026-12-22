@@ -1,5 +1,6 @@
 package com.auri.camera.ui.camera
 
+import kotlinx.coroutines.Dispatchers
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import com.auri.camera.camera.CaptureUi
 import com.auri.camera.camera.LastPhoto
 import com.auri.camera.catalog.LutCatalog
 import com.auri.camera.library.LibraryStore
+import com.auri.camera.ml.npu.NpuTrialService
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
@@ -144,7 +146,16 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isVisible(p: LastPhoto?) = !isLocked || p !== hiddenPhoto
 
+    private var npuTrial: Job? = null
+
     fun startCamera() {
+        npuTrial?.cancel()
+        npuTrial = viewModelScope.launch(Dispatchers.IO) {
+            delay(8_000)
+            // Not next to a photo that is being taken or developed
+            while (engine.capture.value.isCapturing || engine.processingCount.value > 0) delay(2_000)
+            NpuTrialService.startIfNeeded(auri)
+        }
         if (auri.cameraScreen !== this) {
             auri.cameraScreen = this
             // The process's camera may still be set up for another screen
@@ -157,6 +168,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Ignored when another screen has already taken over. */
     fun stopCamera(leaving: Boolean) {
+        npuTrial?.cancel()
         if (auri.cameraScreen === this) engine.stop(leaving)
     }
 

@@ -82,5 +82,10 @@
             android:name=".camera.PhotoQueueService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <service
+            android:name=".ml.npu.NpuTrialService"
+            android:exported="false"
+            android:process=":npu" />
     </application>
 </manifest>

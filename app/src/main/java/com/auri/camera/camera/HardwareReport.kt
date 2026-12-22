@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Build
+import com.auri.camera.ml.npu.Npu
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.ExifMetadata
 import java.util.Locale
@@ -28,6 +29,7 @@ internal object HardwareReport {
             appendLine("RAW DNG: ${if (i.hasRaw) "Yes" else "No"} · Manual exposure: ${if (i.hasManualSensor) "Yes" else "No"} · OIS: ${if (i.hasOis) "Yes" else "No"}")
         }
         s.problem?.let { appendLine("Problem: $it") }
+        appendLine(Npu.report(context))
         append("Normal Capture Engine: ${settings.normalAlgo.value.label}")
     }
 

@@ -16,6 +16,10 @@ MIT License. Copyright (c) Microsoft Corporation. Full text below.
 
 The Virtual Aperture's depth model (`leica_engine/depth/model_fp16.onnx`), https://github.com/DepthAnything/Depth-Anything-V2. The Small model is under the Apache License 2.0.
 
+## LiteRT
+
+Networks on neural processors (`com.google.ai.edge.litert:litert`, `litert-npu-runtime-mediatek`, `litert-npu-runtime-qualcomm`), https://github.com/google-ai-edge/LiteRT. Apache License 2.0.
+
 ## AndroidX, Jetpack Compose, Material Icons, Kotlin, kotlinx.coroutines, kotlinx.serialization
 
 Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0.

@@ -3,8 +3,7 @@ package com.auri.camera.ml
 /**
  * Execution backends supported by [InferenceEngine].
  *
- * Only CPU and XNNPACK via ONNX Runtime exist right now;
- * NPU/vendor execution providers (QNN, NeuroPilot, NNAPI) are intentionally omitted.
+ * Only CPU and XNNPACK via ONNX Runtime. Neural processors are reached through LiteRT instead, see `ml/npu/Npu.kt`.
  */
 enum class InferenceBackend {
     /**
