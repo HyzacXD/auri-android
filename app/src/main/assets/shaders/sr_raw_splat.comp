@@ -24,6 +24,7 @@ uniform int uCfa;          // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
 uniform float uGain;
 uniform float uNoise;      // gradient energy that still counts as flat
 uniform int uIsFirst;
+uniform float uWeight;      // a longer exposure knows more
 
 // A colour the pixel did not measure is a guess from its neighbours
 const float GUESS = 0.1;
@@ -58,6 +59,7 @@ void main() {
         if (trust <= 0.002) {
             return;
         }
+        trust *= uWeight;
         q += shiftAt(p);
     }
     // Kernel stretched along edges and narrowed across them; round where the picture is flat

@@ -1,6 +1,7 @@
 package com.auri.camera.raw
 
 import android.graphics.Bitmap
+import android.opengl.GLES31
 import android.util.Log
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Fmt
@@ -37,6 +38,8 @@ object RawSuperRes {
     private const val MERGE_ROWS = 256
     /** Rows that smoothing, comparing and enlarging read beyond a strip. */
     private const val HALO = 5
+    /** Rows at the size of the sensor that fit into one [MERGE_ROWS] with their neighbours. */
+    private const val SMALL_ROWS = 124
     private const val DEMOSAIC_HALO = 8
 
     /** Whether twice the size of [area] is a size that the rest of the app can handle. */
@@ -54,13 +57,7 @@ object RawSuperRes {
     ): MergedPhoto {
         require(frames.isNotEmpty() && stripRows % 32 == 0)
         val started = System.nanoTime()
-        val sharp = if (frames.size > 1) frames.map { RawHdrMerger.sharpness(gpu, it) } else listOf(1.0)
-        // Energies, so these are the squares of the limits for JPEG bursts
-        val best = if (sharp[0] >= sharp.max() * 0.61) 0 else sharp.indexOf(sharp.max())
-        val first = frames[best]
-        val others = frames.indices
-            .filter { it != best && frames[it].activeWidth == first.activeWidth && frames[it].activeHeight == first.activeHeight }
-            .filter { sharp[it] >= sharp.max() * 0.42 }.map { frames[it] }
+        val (first, others) = choose(gpu, frames)
         val noise = RawHdrMerger.NoiseOfBurst(first)
         val aligned = if (others.isEmpty()) emptyList() else align(gpu, first, others, noise)
         gpu.trimPool(0L)
@@ -99,6 +96,109 @@ object RawSuperRes {
         } finally {
             setup.lscTex.close()
             gpu.trimPool(0L)
+        }
+    }
+
+    /** The frame the photo shows, and those that can add to it. */
+    private fun choose(gpu: Gpu, frames: List<RawFrame>): Pair<RawFrame, List<RawFrame>> {
+        val sharp = if (frames.size > 1) frames.map { RawHdrMerger.sharpness(gpu, it) } else listOf(1.0)
+        val able = RawHdrMerger.darkest(frames)
+        val top = able.maxOf { sharp[it] }
+        // Energies, so these are the squares of the limits for JPEG bursts
+        val best = if (0 in able && sharp[0] >= top * 0.61) 0 else able.first { sharp[it] == top }
+        val first = frames[best]
+        return first to frames.indices
+            .filter { it != best && frames[it].activeWidth == first.activeWidth && frames[it].activeHeight == first.activeHeight }
+            .filter { sharp[it] >= top * 0.42 }.map { frames[it] }
+    }
+
+    /**
+     * The same merge at the size of the sensor, developed in full: every pixel gets all three colours from what the frames measured
+     * instead of a guess from its neighbours (Wronski et al. 2019, Google's way in Night Sight). [exposureGain] as in
+     * [RawDeveloper.developBurst]; the result lies as the sensor does.
+     */
+    fun develop(gpu: Gpu, frames: List<RawFrame>, style: RawDevelopmentStyle, exposureGain: Float = 1f, stripRows: Int = STRIP_ROWS): GpuImage {
+        require(frames.isNotEmpty() && stripRows % 32 == 0)
+        val started = System.nanoTime()
+        val (first, others) = choose(gpu, frames)
+        val noise = RawHdrMerger.NoiseOfBurst(first)
+        val aligned = if (others.isEmpty()) emptyList() else align(gpu, first, others, noise)
+        gpu.trimPool(0L)
+        val w = first.activeWidth
+        val h = first.activeHeight
+        val setup = RawDeveloper.setup(gpu, first, style, exposureGain = exposureGain)
+        val flows = ArrayList<GpuImage>()
+        var out: GpuImage? = null
+        try {
+            for (a in aligned) flows += upload(gpu, a.motion)
+            val still = upload(gpu, HandShake(1, 1, FloatArray(2))).also { flows += it }
+            val whole = gpu.image(w, h, Fmt.RGBA16F, linear = setup.styleParams.outputLinear).also { out = it }
+            Merge(gpu, first, aligned, flows, still, setup, noise.profile).use { merge ->
+                for (y0 in 0 until h step stripRows) {
+                    val y1 = min(h, y0 + stripRows)
+                    val top = max(0, y0 - RawDeveloper.STRIP_HALO_ROWS) and 31.inv()
+                    val bottom = min(h, (y1 + RawDeveloper.STRIP_HALO_ROWS + 31) and 31.inv())
+                    smallStrip(gpu, merge, first, setup, aligned.size + 1, top, bottom).use { part ->
+                        gpu.dispatch("raw_blit_strip.comp", listOf(whole), listOf(part), (w + 15) / 16, (y1 - y0 + 15) / 16) {
+                            ivec2("uSrcOffset", 0, y0 - top)
+                            ivec2("uDstOffset", 0, y0)
+                            ivec2("uCopySize", w, y1 - y0)
+                        }
+                        gpu.barrier()
+                    }
+                    gpu.trimPool(0L)
+                    GLES31.glFinish()
+                }
+            }
+            Log.i(TAG, "%dx%d without demosaicing from %d of %d frames in %d ms".format(
+                w, h, aligned.size + 1, frames.size, (System.nanoTime() - started) / 1_000_000
+            ))
+            return whole
+        } catch (t: Throwable) {
+            out?.close()
+            throw t
+        } finally {
+            flows.forEach { it.close() }
+            setup.lscTex.close()
+        }
+    }
+
+    /** Rows `[top, bottom)` at the size of the sensor, developed. */
+    private fun smallStrip(gpu: Gpu, merge: Merge, first: RawFrame, setup: RawDeveloper.Setup, count: Int, top: Int, bottom: Int): GpuImage {
+        val w = first.activeWidth
+        val h = first.activeHeight
+        val colours = gpu.image(w, bottom - top, Fmt.RGBA16F, linear = true)
+        var counts: GpuImage? = null
+        try {
+            val quads = gpu.image((w + 1) / 2, (bottom - top + 1) / 2, Fmt.RGBA16F, linear = true).also { counts = it }
+            for (y in top until bottom step SMALL_ROWS) {
+                val rows = min(SMALL_ROWS, bottom - y)
+                val from = max(0, 2 * y - 2)
+                merge.rows(from, min(2 * h, 2 * (y + rows) + 2) - from, keepCount = true).use { part ->
+                    gpu.dispatch("sr_shrink.comp", listOf(colours), listOf(part), (w + 15) / 16, (rows + 15) / 16) {
+                        int("uSrcY0", from)
+                        int("uY0", y)
+                        int("uOutY0", y - top)
+                        int("uRows", rows)
+                    }
+                    gpu.dispatch("sr_counts.comp", listOf(quads), listOf(part), (quads.width + 15) / 16, ((rows + 1) / 2 + 15) / 16) {
+                        int("uSrcY0", from)
+                        int("uY0", y / 2)
+                        int("uOutY0", (y - top) / 2)
+                        int("uRows", (rows + 1) / 2)
+                    }
+                    gpu.barrier()
+                }
+            }
+            return RawDeveloper.developCameraRgb(
+                gpu, colours, first, w, h, top, 1f / sqrt(count.toFloat()), setup.color, setup.postMergeGain, setup.lscTex, setup.styleParams,
+                setup.ltmPreGain, counts = quads
+            ).first
+        } catch (t: Throwable) {
+            if (!colours.isClosed) colours.close()
+            throw t
+        } finally {
+            counts?.close()
         }
     }
 
@@ -236,7 +336,7 @@ object RawSuperRes {
             }
         }
 
-        fun rows(y0: Int, count: Int): GpuImage {
+        fun rows(y0: Int, count: Int, keepCount: Boolean = false): GpuImage {
             val need = SuperResGeometry.anchorRows(y0, y0 + count, h)
             val firstRows = max(0, need.first - HALO)..min(h - 1, need.last + HALO)
             val (base, baseY) = colours(first, firstRows)
@@ -253,6 +353,8 @@ object RawSuperRes {
                 }
                 tensor.use {
                     fun splat(image: GpuImage, imageY: Int, trust: GpuImage, flow: GpuImage, gain: Float, isFirst: Boolean) {
+                        // The light of a longer frame has less noise for the same brightness
+                        val weight = if (gain < 0.8f) min(1 / gain, 8f) else 1f
                         gpu.dispatch(
                             "sr_raw_splat.comp", emptyList(), listOf(image, trust, tensor, flow, sums, weights), (w * 2 + 15) / 16, (count + 15) / 16
                         ) {
@@ -265,6 +367,7 @@ object RawSuperRes {
                             float("uGain", gain)
                             float("uNoise", flat)
                             int("uIsFirst", if (isFirst) 1 else 0)
+                            float("uWeight", weight)
                         }
                         gpu.barrier()
                     }
@@ -283,6 +386,7 @@ object RawSuperRes {
                     gpu.dispatch("sr_raw_finish.comp", listOf(out), listOf(base, sums, weights)) {
                         int("uOutY0", y0)
                         int("uFirstY0", baseY)
+                        int("uKeepCount", if (keepCount) 1 else 0)
                     }
                 }
             }
@@ -301,6 +405,9 @@ object RawSuperRes {
                         float("uLift", lift)
                         vec3("uNoiseS", noiseS[0] * k, noiseS[1] * k, noiseS[2] * k)
                         vec3("uNoiseO", noiseO[0] * k, noiseO[1] * k, noiseO[2] * k)
+                        val wb = setup.color.wbGainsRggb
+                        val most = if (f.exposure < 0.8f) 0.9f * f.exposure else 1e6f
+                        vec3("uMost", most * wb[0], most * wb[1], most * wb[3])
                         int("uHasLsc", if (shading != null) 1 else 0)
                         ivec2("uLscSize", shading?.cols ?: 2, shading?.rows ?: 2)
                         vec2("uLscOrigin", shading?.originU ?: 0f, shading?.originV ?: 0f)

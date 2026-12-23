@@ -1,0 +1,48 @@
+#version 310 es
+// Deblur: combines the picture and its three blurs (r, g, b, a of uBands) as the third-order polynomial of "Polyblur" with
+// alpha 6 and beta 1, keeps noise and new halos out, and adds the change to the colours.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uBands;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uY0;
+uniform int uRows;
+uniform int uBandsY0;
+uniform float uNoise;
+uniform float uStrength;
+
+// Brightness before and after
+vec2 pair(ivec2 p) {
+    vec4 b = texelFetch(uBands, clamp(p, ivec2(0), textureSize(uBands, 0) - 1), 0);
+    return vec2(b.r, dot(b, vec4(1.0, 5.0, -9.0, 4.0)));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= uRows) {
+        return;
+    }
+    ivec2 at = gid + ivec2(0, uY0);
+    ivec2 p = at - ivec2(0, uBandsY0);
+    vec4 src = texelFetch(uSrc, at, 0);
+    vec2 c = pair(p);
+    vec2 dx = pair(p + ivec2(1, 0)) - pair(p - ivec2(1, 0));
+    vec2 dy = pair(p + ivec2(0, 1)) - pair(p - ivec2(0, 1));
+    // A slope that turned round is a halo: take back as much as it needs to vanish
+    float turned = -(dx.x * dx.y + dy.x * dy.y);
+    float halo = max(turned, 0.0) / (dx.x * dx.x + dy.x * dy.x + max(turned, 0.0) + 1e-7);
+    float d = (c.y - c.x) * (1.0 - halo);
+    // Changes no larger than the noise are noise, and the dark, once lifted, has more of it
+    float t = uNoise * (1.5 + 4.0 * (1.0 - smoothstep(0.05, 0.30, c.x)));
+    d *= d * d / (d * d + t * t + 1e-9);
+    d = clamp(d, -0.15, 0.15) * uStrength;
+    imageStore(uOut, at, vec4(max(src.rgb + d, vec3(0.0)), src.a));
+}

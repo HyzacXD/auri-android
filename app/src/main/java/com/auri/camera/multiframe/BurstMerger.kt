@@ -7,6 +7,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.util.Log
+import com.auri.camera.detail.Deblur
 import com.auri.camera.engine.GradeSource
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
@@ -44,15 +45,29 @@ class MergedPhoto internal constructor(
         val top = max(0, y0 - HALO)
         val bottom = min(height, y1 + HALO)
         return image.rows(gpu, top, bottom - top).use { part ->
-            CiOps.sharpenLuminance(gpu, part, sharpness, radius).use { CiOps.crop(gpu, it, 0, y0 - top, width, y1 - y0) }
+            val b = blur(gpu)
+            (if (b != null) Deblur.apply(gpu, part, b) else CiOps.sharpenLuminance(gpu, part, sharpness, radius))
+                .use { CiOps.crop(gpu, it, 0, y0 - top, width, y1 - y0) }
         }
+    }
+
+    private var measured = false
+    private var found: Deblur.Blur? = null
+
+    private fun blur(gpu: Gpu): Deblur.Blur? {
+        if (!measured) {
+            // An enlarged picture is as soft again as its size
+            found = Deblur.measure(gpu, width, height, most = if (max(width, height) > 6000) 1.8f else 1.2f) { y, n -> image.rows(gpu, y, n) }
+            measured = true
+            Log.i("BurstMerger", "blur ${Deblur.describe(found)}")
+        }
+        return found
     }
 
     override fun close() = image.close()
 
     private companion object {
-        /** Reach of the sharpening blur (sigma 0.65). */
-        const val HALO = 4
+        const val HALO = Deblur.HALO
     }
 }
 

@@ -1,40 +1,37 @@
 package com.auri.camera.raw
 
+import android.util.Log
+import com.auri.camera.detail.Deblur
+import com.auri.camera.detail.LocalTone
 import com.auri.camera.gpu.CiOps
-import com.auri.camera.gpu.Fmt
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuImage
-import kotlin.math.max
 
 /**
- * Developing for RAW HDR opens every shadow, which alone looks flat. This closes them again in part, as a camera's own tone curve does:
- * what the RAW frames hold stays visible, but dark parts are dark again.
+ * Developing for RAW HDR opens every shadow, which alone looks flat. This closes them again in part, as a camera's own tone curve does,
+ * but place by place: dark parts are dark again, and what the RAW frames hold in them stays as clear as it was. Before that it
+ * takes back the softness of the lens.
  */
 internal object RawDepth {
-    private const val EDGE = 256
-
     /** How much depth a picture bears whose middle brightness is [median]: a dark scene would drown in black. */
     fun amount(median: Float): Float = ((median - 0.06f) / 0.16f).coerceIn(0f, 1f).let { 0.25f + 0.75f * it * it * (3 - 2 * it) }
 
-    /** [image] is sRGB and stays the caller's. */
-    fun apply(gpu: Gpu, image: GpuImage): GpuImage {
-        val amount = amount(median(gpu, image))
-        val out = gpu.image(image.width, image.height, Fmt.RGBA16F)
-        try {
-            gpu.dispatch("raw_depth.comp", listOf(out), listOf(image)) { float("uAmount", amount) }
-            gpu.barrier()
-            return out
-        } catch (e: Throwable) {
-            out.close()
-            throw e
-        }
+    /** Slope 0.34 at black, so that nothing vanishes there, 1.3 in the middle. Black and white stay. */
+    fun curve(x: Float, amount: Float): Float {
+        val s = x * x * (3 - 2 * x)
+        return x + amount * (0.55f * (s - x) - 0.12f * x * (1 - x) * (1 - x))
     }
 
-    private fun median(gpu: Gpu, image: GpuImage): Float =
-        CiOps.reduceBlocks(gpu, image, max(1, (max(image.width, image.height) + EDGE - 1) / EDGE), pad = 0).use { small ->
-            val v = gpu.downloadFloats(small)
-            val light = FloatArray(small.width * small.height) { 0.2126f * v[it * 4] + 0.7152f * v[it * 4 + 1] + 0.0722f * v[it * 4 + 2] }
-            light.sort()
-            light[light.size / 2]
-        }
+    /** [image] is sRGB and stays the caller's. */
+    fun apply(gpu: Gpu, image: GpuImage): GpuImage {
+        val blur = Deblur.measure(gpu, image.width, image.height, most = 1.2f) { y, n -> CiOps.crop(gpu, image, 0, y, image.width, n) }
+        Log.i("RawDepth", "blur ${Deblur.describe(blur)}")
+        if (blur == null) return tone(gpu, image)
+        return Deblur.apply(gpu, image, blur).use { tone(gpu, it) }
+    }
+
+    private fun tone(gpu: Gpu, image: GpuImage) = LocalTone.apply(gpu, image) { median ->
+        val k = amount(median)
+        LocalTone.Look(detail = 0.78f, shadowDetail = 0.7f, noise = 0.03f) { curve(it, k) }
+    }
 }

@@ -25,6 +25,7 @@ uniform int uHasLsc;       // brightened corners are noisier
 uniform ivec2 uLscSize;
 uniform vec2 uLscOrigin;
 uniform vec2 uLscSpacing;
+uniform vec3 uMost;        // light at which the other frame burns out
 
 // Shift of a place of the first frame in this frame, in pixels, from the tile grid of the aligner (half pixels there)
 vec2 shiftAt(vec2 p) {
@@ -74,6 +75,10 @@ void main() {
         vec2 at = ((p + 0.5) / vec2(float(size.x), float(uHeight)) - uLscOrigin) / max(uLscSpacing, vec2(1.0e-6));
         vec4 lsc = textureLod(uLscMap, (clamp(at, vec2(0.0), vec2(uLscSize - 1)) + 0.5) / vec2(uLscSize), 0.0);
         k = vec3(lsc.r, 0.5 * (lsc.g + lsc.b), lsc.a);
+    }
+    if (any(greaterThan(light - uLift, uMost * k))) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
     }
     vec3 noise = (uNoiseS * k * max(light - uLift, vec3(0.0)) + uNoiseO * k * k) / (4.0 * light) * 0.32;
     vec3 off = d * d / (detail + noise);

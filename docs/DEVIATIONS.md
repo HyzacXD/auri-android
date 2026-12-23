@@ -140,3 +140,12 @@ emulator computes everything in 32 bits. A simulation with every operation round
 
 - Reported by other camera apps, not yet confirmed with Auri: these phones lock hidden cameras and may refuse or hang on forced processing settings. Auri therefore uses only listed cameras there, reaches other lenses through the zoom of the main camera, leaves processing of single photos to the phone, and goes on to another camera when a session shows no picture (`PhoneQuirks.kt`).
 - On every phone, a camera that is still busy is asked again before Auri does without RAW, and a refused photo is taken once more with plain settings.
+
+## Preview (experimental, branch `preview`)
+
+- **RAW HDR+ and HQ RAW** add one longer frame for the shadows when the burst is darkened. HQ RAW with four or more frames is merged from the colours the frames measured, without demosaicing (Wronski et al. 2019). Tones follow a local Laplacian filter (Paris et al. 2011, Aubry et al. 2014), so darker shadows keep their texture.
+- **HQ, HQ RAW, RAW HDR+ and Ultra Pixel** measure how soft the picture is and undo that ("Polyblur", Delbracio et al. 2021). iOS sharpens by a fixed amount.
+- **Night** gets its local contrast back after the shadows are lifted.
+- **Silky Water** fills in the movement between frames.
+- **Every look:** colour tables are read between four corners instead of eight, finished photos are dithered to 8 bits. Film grain belongs to the picture instead of its pixels and is strongest in the midtones; halation is added as light. The viewfinder still shows the simple grain.
+- The preview is a separate app (`-Pauri.preview`, `com.auri.camera.preview`) and never finds updates.

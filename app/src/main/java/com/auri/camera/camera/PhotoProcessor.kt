@@ -180,7 +180,14 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val taken = m.exposureTimeNs / 1e9 * m.iso * m.postRawSensitivityBoost / 100
         val gain = if (meteredProduct > 0 && taken > 0) (meteredProduct / taken).coerceIn(1.0, 8.0).toFloat() else 1f
         return GpuContext.stills.submit {
-            val upright = upright(this, RawDeveloper.developBurst(this, raws, style, exposureGain = gain).image, shot)
+            // Colours measured by several frames instead of guessed from neighbours; needs enough of them
+            val measured = if (shot.mode == CaptureMode.HQ_RAW && raws.size >= 4) try {
+                RawSuperRes.develop(this, raws, style, gain)
+            } catch (e: GpuException) {
+                Log.w("PhotoProcessor", "merging colours failed, using the simple merge", e)
+                null
+            } else null
+            val upright = upright(this, measured ?: RawDeveloper.developBurst(this, raws, style, exposureGain = gain).image, shot)
             val developed = srgb(this, upright)
             val toned = if (style == RawDevelopmentStyle.RAW_HDR) developed.use { RawDepth.apply(this, it) } else developed
             toned.use { image ->

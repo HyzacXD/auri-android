@@ -2,8 +2,10 @@ package com.auri.camera.night
 
 import android.content.Context
 import android.util.Log
+import com.auri.camera.detail.LocalTone
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
+import com.auri.camera.gpu.GpuException
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.multiframe.AlignFrame
 import com.auri.camera.multiframe.FrameAligner
@@ -249,11 +251,18 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
                     gpu, mapped, context.cacheDir,
                     // After the network only the colour cast of dark corners is left to correct
                     IroDenoiser.Profile(iso, frameCount, strength = 1.05f, castCorrectionOnly = usedNeuralDenoise, colourCleanup = usedNeuralDenoise)
-                )
+                ).also { clear(gpu, it) }
             }
         } finally {
             close()
         }
+    }
+
+    /** Texture that the long lift of the shadows made pale gets clearer again; brightness stays, and so does the deepest dark. */
+    private fun clear(gpu: Gpu, photo: MappedImage) = try {
+        LocalTone.apply(gpu, photo) { LocalTone.Look(detail = 0.8f, shadowDetail = 1f, noise = 0.06f) { it } }
+    } catch (e: GpuException) {
+        Log.w("NightAccumulator", "local contrast skipped", e)
     }
 
     private fun denoise(gpu: Gpu, amount: Float): Boolean {
