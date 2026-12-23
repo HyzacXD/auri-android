@@ -229,4 +229,21 @@ class CameraRulesTest {
         assertEquals(mapOf(13 to listOf("2", "0"), 24 to listOf("4"), 70 to listOf("3", "0")), routes(false))
         assertEquals(mapOf(13 to listOf("0", "2"), 24 to listOf("4"), 70 to listOf("0", "3")), routes(true))
     }
+
+    @Test
+    fun rawIsOnlyUsedWhereTheOpenCameraIsNotZoomed() {
+        // Like the Galaxy S23 FE: the telephoto is reached by zooming camera 0, whose RAW stays that of the main lens
+        val cameras = listOf(cam("0", 23, listed = true, members = setOf("5", "6", "7"), zoom = 0.5f..10f), cam("5", 23), cam("6", 13), cam("7", 76))
+        val locked = LensSet.of(cameras, throughLogical = true)
+        val tele = locked.teles.single()
+        assertEquals("0", tele.camera.id)
+        assertFalse(tele.routes[0].rawMatchesView(1.0))
+        assertFalse("ultra-wide through the main camera", locked.ultraWide!!.routes[0].rawMatchesView(1.0))
+        assertTrue("opened by itself", tele.routes[1].rawMatchesView(1.0))
+        assertFalse(tele.routes[1].rawMatchesView(1.5))
+        val main = locked.wide!!.routes[0]
+        assertTrue(main.rawMatchesView(1.0))
+        assertFalse(main.rawMatchesView(2.0))
+        assertTrue("23 and 24 mm are the same lens", LensRoute(cameras[0], 24 / 23.0).rawMatchesView(1.0))
+    }
 }

@@ -604,7 +604,7 @@ class CameraEngine(
         if (!s.macro && nearest != s.activeLensIndex) _status.update { it.copy(activeLensIndex = nearest) }
     }
 
-    private fun rawUsable(): Boolean = lens?.let { localZoom(it) < 1.01 } == true && link.plan?.raw != null
+    private fun rawUsable(): Boolean = lens?.let { route?.rawMatchesView(localZoom(it)) } == true && link.plan?.raw != null
 
     private fun publishRaw() {
         val raw = rawUsable()

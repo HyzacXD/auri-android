@@ -41,7 +41,11 @@ data class CameraInfo(
 data class SensorLimits(val minIso: Float = 100f, val maxIso: Float = 3200f, val minSec: Double = 1e-4, val maxSec: Double = 0.5)
 
 /** One way to reach a lens: open [camera] and set its zoom to [zoomAtNative] for the lens's own angle of view. */
-data class LensRoute(val camera: CameraInfo, val zoomAtNative: Double)
+data class LensRoute(val camera: CameraInfo, val zoomAtNative: Double) {
+    /** RAW ignores the zoom, so it only matches the viewfinder where [camera] itself is not zoomed for a lens at [localZoom].
+     * Two reports of the same lens can differ by a millimetre. */
+    fun rawMatchesView(localZoom: Double) = localZoom < 1.01 && abs(zoomAtNative - 1) < 0.1
+}
 
 class Lens(val kind: PhysicalLensKind, val focalMM: Int, val displayZoom: Double, val routes: List<LensRoute>) {
     val camera get() = routes.first().camera
