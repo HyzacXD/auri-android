@@ -149,6 +149,8 @@ class StillSpec(
         b[CaptureRequest.JPEG_ORIENTATION] = rotation
         b[CaptureRequest.JPEG_QUALITY] = (if (quality == StillQuality.FAST) 95 else 98).coerceAtMost(quirks.maxJpegQuality).toByte()
         if (!plain && (merge || !quirks.ownProcessing)) applyProcessing(b, t, merge, best)
+        // Otherwise the phone may answer with a picture from before the flash
+        if (controls.flash && t.supports(CaptureRequest.CONTROL_ENABLE_ZSL)) b[CaptureRequest.CONTROL_ENABLE_ZSL] = false
         if (raw && CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON in t.shadingMapModes) {
             b[CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE] = CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
         }
