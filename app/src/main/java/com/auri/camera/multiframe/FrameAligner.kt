@@ -1,5 +1,6 @@
 package com.auri.camera.multiframe
 
+import android.util.Log
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuImage
@@ -36,10 +37,27 @@ class AlignFrame(val image: GpuImage, val evLift: Float = 0f, rollOff: Boolean? 
         }
     }.also { prepared = it }
 
+    private var small: GrayImage? = null
+
+    /** Roots of light on a very small copy, for [CoarseShift]. */
+    internal fun small(gpu: Gpu): GrayImage = small ?: CiOps.reduceBlocks(gpu, image, smallFactor(), pad = 0).use { p ->
+        val v = gpu.downloadFloats(p)
+        val y = FloatArray(p.width * p.height) { i ->
+            val light = 0.2126f * v[i * 4] + 0.7152f * v[i * 4 + 1] + 0.0722f * v[i * 4 + 2]
+            if (image.linear) max(0f, light) else max(0f, light).pow(2.2f)
+        }
+        val k = 0.18f / max(y.average().toFloat(), 1e-5f)
+        // Lamps must not outweigh the rest of a dark room
+        GrayImage(p.width, p.height, FloatArray(y.size) { sqrt(min(y[it] * k, 1f) + 0.002f) })
+    }.also { small = it }
+
+    internal fun smallFactor(): Int = max(1, ceil(max(width, height) / SMALL_EDGE).toInt())
+
     internal fun factor(): Int = max(1, ceil(max(width, height) / REGISTER_EDGE).toInt())
 
     private companion object {
         const val REGISTER_EDGE = 1024.0
+        const val SMALL_EDGE = 420.0
     }
 }
 
@@ -117,6 +135,38 @@ object FrameAligner {
         return sum / count
     }
 
+    /**
+     * Detail of a dark frame without its noise, which [sharpness] would count as detail: brightness differences over 8
+     * pixels, less what the calmest third of the picture shows.
+     */
+    fun steadySharpness(gpu: Gpu, image: GpuImage): Float {
+        if (image.width < 256 || image.height < 256) return sharpness(gpu, image)
+        val small = CiOps.reduceBlocks(gpu, image, 4, pad = 0)
+        val w = small.width
+        val h = small.height
+        val v = small.use { gpu.downloadFloats(it) }
+        fun light(c: Float) = if (image.linear) c else max(0f, c).pow(2.2f)
+        val y = FloatArray(w * h) { 0.2126f * light(v[it * 4]) + 0.7152f * light(v[it * 4 + 1]) + 0.0722f * light(v[it * 4 + 2]) }
+        val k = 0.18f / max(y.average().toFloat(), 1e-4f)
+        for (i in y.indices) y[i] = sqrt((y[i] * k).coerceIn(0f, 4f) + 0.002f)
+        val blocks = ArrayList<Float>()
+        var sum = 0.0
+        for (by in 2 until h - 18 step 16) for (bx in 2 until w - 18 step 16) {
+            var e = 0f
+            for (yy in by until by + 16) for (xx in bx until bx + 16) {
+                val i = yy * w + xx
+                val gx = y[i + 1] - y[i - 1]
+                val gy = y[i + w] - y[i - w]
+                e += gx * gx + gy * gy
+            }
+            blocks += e / 256
+            sum += e / 256
+        }
+        if (blocks.size < 9) return 0f
+        blocks.sort()
+        return sqrt(max(0.0, sum / blocks.size - blocks[blocks.size / 3])).toFloat()
+    }
+
     /** Agreement of [reference] with [moving] seen through [map], on a small copy. */
     fun score(
         gpu: Gpu, reference: AlignFrame, moving: AlignFrame, map: SRMatrix, evalEdge: Int = 256, inlierThreshold: Float = 18f
@@ -142,6 +192,26 @@ object FrameAligner {
         if (abs(shift.m[2]) > limit || abs(shift.m[5]) > limit) return null
         val still = residual(gpu, reference, moving)
         return if (residual(gpu, reference, moving, shift) <= still * 1.01f) shift else SRMatrix.IDENTITY
+    }
+
+    /**
+     * Movement of the whole frame: the best of none, a shift and a full transform from the most detailed points, and a
+     * shift from the whole picture for frames so noisy that no points can be found. Does not judge whether that is good
+     * enough, for merges that decide this pixel by pixel, as at night. Noise makes every fit look worse by the same amount,
+     * so the best one is still the right one.
+     */
+    fun guess(gpu: Gpu, reference: AlignFrame, moving: AlignFrame, maxCornerShiftFraction: Double): SRMatrix {
+        val limit = max(reference.width, reference.height) * maxCornerShiftFraction
+        val full = register(gpu, reference, moving, Registrar.Model.HOMOGRAPHY, maxCornerShiftFraction)
+            ?.takeIf { isPlausible(it, reference.width, reference.height, maxCornerShiftFraction) }
+        val shift = register(gpu, reference, moving, Registrar.Model.TRANSLATION, maxCornerShiftFraction)
+            ?.takeIf { abs(it.m[2]) <= limit && abs(it.m[5]) <= limit }
+        val f = reference.smallFactor()
+        val coarse = CoarseShift.find(reference.small(gpu), moving.small(gpu), maxCornerShiftFraction)
+            .let { (x, y) -> SRMatrix.translation((x * f).toDouble(), (y * f).toDouble()) }
+        val rated = listOfNotNull(SRMatrix.IDENTITY, shift, full, coarse).map { it to score(gpu, reference, moving, it, 320).unclampedMad }
+        Log.d("AuriNight", "start: " + rated.joinToString(" | ") { (m, mad) -> "%.2f at %s".format(mad, m.m.joinToString(",") { "%.4g".format(it) }) })
+        return rated.minBy { it.second }.first
     }
 
     /** `null` when no alignment is good enough to blend the frames. Both frames must have (nearly) the same size. */

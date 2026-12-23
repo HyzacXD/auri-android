@@ -1,0 +1,109 @@
+#version 310 es
+// Rows of a frame moved tile by tile onto the anchor: linear light times trust, and the trust.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uFlow;
+layout(binding = 2) uniform highp sampler2D uTrust;
+layout(binding = 3) uniform highp sampler2D uGains;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uMap;     // full output pixel -> source pixel
+uniform int uOutY0;    // first output row
+uniform int uDecode;   // 1 = sRGB source
+uniform float uGain;   // exposure of this frame against the anchor
+
+vec2 shiftAt(vec2 halfPixel) {
+    // Between tile centres, unless the neighbours move differently: then the nearest tile alone
+    ivec2 grid = textureSize(uFlow, 0);
+    vec2 c = (halfPixel + 0.5) / 16.0 - 0.5;
+    vec2 i = floor(c);
+    vec2 t = c - i;
+    ivec2 a = clamp(ivec2(i), ivec2(0), grid - 1);
+    ivec2 b = clamp(ivec2(i) + 1, ivec2(0), grid - 1);
+    vec2 f00 = texelFetch(uFlow, a, 0).xy;
+    vec2 f10 = texelFetch(uFlow, ivec2(b.x, a.y), 0).xy;
+    vec2 f01 = texelFetch(uFlow, ivec2(a.x, b.y), 0).xy;
+    vec2 f11 = texelFetch(uFlow, b, 0).xy;
+    if (max(length(f10 - f00), max(length(f01 - f00), length(f11 - f00))) > 1.5) {
+        return texelFetch(uFlow, clamp(ivec2(floor(c + 0.5)), ivec2(0), grid - 1), 0).xy;
+    }
+    return mix(mix(f00, f10, t.x), mix(f01, f11, t.x), t.y);
+}
+
+float gainAt(vec2 p) {
+    vec2 grid = vec2(textureSize(uFlow, 0));
+    vec2 t = clamp((p + 0.5) / 16.0 - 0.5, vec2(0.0), grid - 1.0);
+    ivec2 a = ivec2(floor(t));
+    ivec2 b = min(a + 1, ivec2(grid) - 1);
+    vec2 f = t - vec2(a);
+    return mix(texelFetch(uGains, ivec2(a.y, 0), 0).r, texelFetch(uGains, ivec2(b.y, 0), 0).r, f.y)
+        * mix(texelFetch(uGains, ivec2(a.x, 1), 0).r, texelFetch(uGains, ivec2(b.x, 1), 0).r, f.x);
+}
+
+vec3 fetch(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
+}
+
+vec3 decode(vec3 c) {
+    c = max(c, vec3(0.0));
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+float trust(ivec2 p) {
+    return texelFetch(uTrust, clamp(p, ivec2(0), textureSize(uTrust, 0) - ivec2(1)), 0).r;
+}
+
+vec4 cubic(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return 0.5 * vec4(-t + 2.0 * t2 - t3, 2.0 - 5.0 * t2 + 3.0 * t3, t + 4.0 * t2 - 3.0 * t3, t3 - t2);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec2 full = vec2(float(gid.x), float(gid.y + uOutY0));
+    vec2 halfPixel = (full + 0.5) * 0.5 - 0.5;
+    ivec2 t0 = ivec2(floor(halfPixel));
+    vec2 tf = halfPixel - vec2(t0);
+    float w = mix(
+        mix(trust(t0), trust(t0 + ivec2(1, 0)), tf.x),
+        mix(trust(t0 + ivec2(0, 1)), trust(t0 + ivec2(1, 1)), tf.x), tf.y);
+    vec3 h = uMap * vec3(full + 2.0 * shiftAt(halfPixel), 1.0);
+    vec2 q = h.xy / h.z;
+    vec2 last = vec2(textureSize(uSrc, 0) - ivec2(1));
+    if (w <= 0.0 || !(q.x >= -0.51 && q.y >= -0.51 && q.x <= last.x + 0.51 && q.y <= last.y + 0.51)) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
+    }
+    // Cubic: many frames averaged through plain interpolation would lose fine detail
+    ivec2 i = ivec2(floor(q));
+    vec4 wx = cubic(q.x - float(i.x));
+    vec4 wy = cubic(q.y - float(i.y));
+    vec3 c = vec3(0.0);
+    vec3 low = vec3(1e9);
+    vec3 high = vec3(-1e9);
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            vec3 v = fetch(i + ivec2(x - 1, y - 1));
+            c += v * (wx[x] * wy[y]);
+            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+                low = min(low, v);
+                high = max(high, v);
+            }
+        }
+    }
+    // Next to a lamp it would swing below black and leave a dark ring
+    c = clamp(c, low, high);
+    float g = gainAt(halfPixel);
+    imageStore(uOut, gid, vec4((uDecode != 0 ? decode(c) : c) * (uGain * g * g * w), w));
+}

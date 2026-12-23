@@ -8,6 +8,7 @@ import java.nio.FloatBuffer
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** Cases of `scripts/night_denoise/main.swift`; the bundled weights are checked on the device. */
@@ -103,4 +104,47 @@ class NightDenoiseCoreTest {
         val e = FloatBuffer.allocate(32 * 32)
         assertFalse(NightDenoiseCore.estimateNoise(NightDenoiseCore.Source(e, e, e, e, 32, 32)) != null)
     }
+
+    /** A grey photo below a white strip, with [noise] per colour, cleaned by a network that knows the truth: luma and colour deviation left in the grey. */
+    private fun leftOver(noise: Float, amount: Float): Pair<Float, Float> {
+        val n = 512
+        val rng = Random(7)
+        val strip = 32
+        val light = 0.18f
+        val p = List(3) { FloatBuffer.wrap(FloatArray(n * n) { (if (it / n < strip) 1f else light) + rng.nextGaussian().toFloat() * noise }) }
+        val s = NightDenoiseCore.Source(p[0], p[1], p[2], FloatBuffer.wrap(FloatArray(n * n) { 1f }), n, n)
+        val m = NightDenoiseCore.estimateNoise(s)!!
+        val out = List(3) { FloatBuffer.allocate(n * n) }
+        fun root(v: Float) = sqrt(v * m.gain + NightDenoiseCore.VST_OFFSET)
+        // On average a row is clearly one or the other
+        val perfect = NightDenoiseCore.Inference { x, half ->
+            FloatArray(12 * half * half) { i ->
+                val from = i / half * half
+                if ((from until from + half).sumOf { x[it].toDouble() } / half > (root(1f) + root(light)) / 2) root(1f) else root(light)
+            }
+        }
+        assertTrue(NightDenoiseCore.denoise(s, NightDenoiseCore.Destination(out[0], out[1], out[2]), m, amount, listOf(perfect)))
+        // In the finished photo: lifted by the same power as in the tone mapping
+        fun shown(v: Float) = max(0f, v).pow(m.exponent / 2.2f)
+        val grey = strip * 2 * n until n * n
+        val luma = grey.map { 0.2126f * out[0][it] + 0.7152f * out[1][it] + 0.0722f * out[2][it] }
+        return deviation(luma.map { shown(it) }) to deviation(grey.map { shown(out[0][it]) - shown(luma[it - grey.first]) })
+    }
+
+    private fun deviation(v: List<Float>) = v.average().let { m -> sqrt(v.sumOf { (it - m) * (it - m) } / v.size) }.toFloat()
+
+    @Test
+    fun brightnessNoiseStaysAsGrainAndColourNoiseGoes() {
+        val (grain, colour) = leftOver(0.08f, 0.85f)
+        assertEquals("grain", NightDenoiseCore.GRAIN, grain, 0.006f)
+        assertTrue("colour $colour", colour < grain * 0.1f)
+        // Twice the noise, the same grain
+        assertEquals(grain, leftOver(0.05f, 0.85f).first, 0.005f)
+    }
+
+    @Test
+    fun cleanPhotosGetNoGrain() = assertTrue(leftOver(0.002f, 0.85f).first < 0.0015f)
+
+    @Test
+    fun fullAmountRemovesTheGrainToo() = assertTrue(leftOver(0.08f, 1f).first < 0.001f)
 }

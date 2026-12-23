@@ -1,11 +1,9 @@
 package com.auri.camera.night
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
-import java.util.Random
 import kotlin.math.abs
 
 class NightToneMapperTest {
@@ -51,10 +49,12 @@ class NightToneMapperTest {
     }
 
     @Test
-    fun noiseEstimate() {
-        val r = Random(3)
-        val noisy = ByteArray(200 * 200) { (120 + r.nextGaussian() * 6).toInt().toByte() }
-        assertEquals(6f, NightAccumulator.noiseSigma(noisy, 200, 200), 0.6f)
-        assertEquals(2f, NightAccumulator.noiseSigma(ByteArray(200 * 200), 200, 200), 0f)
+    fun noiseDoesNotBrightenAVeryDarkPhoto() {
+        fun dark(noise: Float) = java.util.Random(3).let { r ->
+            render { x, _ -> FloatArray(3) { (if (x < 40) 0.006f else if (x < 110) 0.014f else 0.03f) + noise * r.nextGaussian().toFloat() } }
+        }
+        val clean = mean(dark(0f), 0, w, 1)
+        val noisy = mean(dark(0.001f), 0, w, 1)
+        assertTrue("clean $clean noisy $noisy", abs(noisy - clean) < 3)
     }
 }

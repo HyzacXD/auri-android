@@ -14,7 +14,7 @@ for file in sorted(ROOT.rglob("*.kt")):
     tests = re.findall(r"^\s*@Test\b[^\n]*\n(?:\s*@[^\n]*\n)*\s*fun (\w+)", text, re.M)
     if len(tests) != len(re.findall(r"^\s*@Test\b", text, re.M)):
         sys.exit(f"{name}: a test without a name I can read")
-    if wanted not in name:
+    if not re.search(wanted, name):
         continue
     found += len(tests)
     size = 4 if SLOW.search(name) else 12

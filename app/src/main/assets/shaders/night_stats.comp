@@ -1,0 +1,106 @@
+#version 310 es
+// Per tile: brightness of both frames, how much they differ, and how much of the anchor's detail the other frame has.
+// Noise differs from frame to frame and cancels out of the shared detail; so even very noisy frames can be judged.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRef;
+layout(binding = 1) uniform highp sampler2D uAlt;
+layout(binding = 2) uniform highp sampler2D uAltColour;
+layout(binding = 3) uniform highp sampler2D uFlow;
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uNoise;   // mean anchor, mean other, variance of the difference: single pixels, 4x4 means
+layout(rgba32f, binding = 1) writeonly uniform highp image2D uDetail;  // shared detail, detail of the anchor, noise of the anchor alone, share inside
+
+vec2 shiftAt(vec2 halfPixel) {
+    // Between tile centres, unless the neighbours move differently: then the nearest tile alone
+    ivec2 grid = textureSize(uFlow, 0);
+    vec2 c = (halfPixel + 0.5) / 16.0 - 0.5;
+    vec2 i = floor(c);
+    vec2 t = c - i;
+    ivec2 a = clamp(ivec2(i), ivec2(0), grid - 1);
+    ivec2 b = clamp(ivec2(i) + 1, ivec2(0), grid - 1);
+    vec2 f00 = texelFetch(uFlow, a, 0).xy;
+    vec2 f10 = texelFetch(uFlow, ivec2(b.x, a.y), 0).xy;
+    vec2 f01 = texelFetch(uFlow, ivec2(a.x, b.y), 0).xy;
+    vec2 f11 = texelFetch(uFlow, b, 0).xy;
+    if (max(length(f10 - f00), max(length(f01 - f00), length(f11 - f00))) > 1.5) {
+        return texelFetch(uFlow, clamp(ivec2(floor(c + 0.5)), ivec2(0), grid - 1), 0).xy;
+    }
+    return mix(mix(f00, f10, t.x), mix(f01, f11, t.x), t.y);
+}
+
+float alt(vec2 q) {
+    return textureLod(uAlt, (q + 0.5) / vec2(textureSize(uAlt, 0)), 0.0).r;
+}
+
+float ref(ivec2 p) {
+    return texelFetch(uRef, clamp(p, ivec2(0), textureSize(uRef, 0) - ivec2(1)), 0).r;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 grid = imageSize(uNoise);
+    if (gid.x >= grid.x || gid.y >= grid.y) {
+        return;
+    }
+    ivec2 size = textureSize(uRef, 0);
+    // One whole-pixel shift for the tile: interpolating would remove noise and hide how much there is
+    vec2 shift = floor(texelFetch(uFlow, gid, 0).xy + 0.5);
+    vec2 exact = texelFetch(uFlow, gid, 0).xy;
+    float n = 0.0;
+    float sumR = 0.0;
+    float sumA = 0.0;
+    float sumD = 0.0;
+    float sumD2 = 0.0;
+    float sumB2 = 0.0;
+    float blocks = 0.0;
+    float shared_ = 0.0;
+    float own = 0.0;
+    float laplace = 0.0;
+    for (int by = 0; by < 4; by++) {
+        for (int bx = 0; bx < 4; bx++) {
+            float block = 0.0;
+            float count = 0.0;
+            for (int k = 0; k < 16; k++) {
+                ivec2 p = gid * 16 + ivec2(bx, by) * 4 + ivec2(k & 3, k >> 2);
+                ivec2 a = p + ivec2(shift);
+                if (p.x >= size.x || p.y >= size.y || a.x < 0 || a.y < 0 || a.x >= size.x || a.y >= size.y
+                    || texelFetch(uAltColour, a, 0).a < 0.5) {
+                    continue;
+                }
+                float r = ref(p);
+                float v = texelFetch(uAlt, a, 0).r;
+                sumR += r;
+                sumA += v;
+                block += r - v;
+                sumD2 += (r - v) * (r - v);
+                count += 1.0;
+                // Detail over 4 pixels, where blur shows and single-pixel noise counts little
+                vec2 q = vec2(p) + exact;
+                float gx = ref(p + ivec2(2, 0)) - ref(p - ivec2(2, 0));
+                float gy = ref(p + ivec2(0, 2)) - ref(p - ivec2(0, 2));
+                shared_ += gx * (alt(q + vec2(2.0, 0.0)) - alt(q - vec2(2.0, 0.0))) + gy * (alt(q + vec2(0.0, 2.0)) - alt(q - vec2(0.0, 2.0)));
+                own += gx * gx + gy * gy;
+                float l = ref(p + ivec2(-1, -1)) + ref(p + ivec2(1, -1)) + ref(p + ivec2(-1, 1)) + ref(p + ivec2(1, 1)) + 4.0 * r
+                    - 2.0 * (ref(p + ivec2(-1, 0)) + ref(p + ivec2(1, 0)) + ref(p + ivec2(0, -1)) + ref(p + ivec2(0, 1)));
+                laplace += l * l / 36.0;
+            }
+            n += count;
+            sumD += block;
+            if (count > 15.5) {
+                sumB2 += block * block / 256.0;
+                blocks += 1.0;
+            }
+        }
+    }
+    float k = 1.0 / max(n, 1.0);
+    float mean = sumD * k;
+    float share = n / 256.0;
+    imageStore(uNoise, gid, vec4(sumR * k, sumA * k, max(0.0, sumD2 * k - mean * mean),
+        blocks > 1.5 ? max(0.0, sumB2 / blocks - mean * mean) * blocks / (blocks - 1.0) : 0.0));
+    imageStore(uDetail, gid, vec4(shared_ * k, own * k, laplace * k, share));
+}

@@ -1,0 +1,56 @@
+#version 310 es
+// A frame at half size as the tile matcher sees it: roots of light, so that noise is about equal in dark and bright areas.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uLuma;    // the same value in all four channels
+layout(rgba16f, binding = 1) writeonly uniform highp image2D uColour;  // red and blue against luma, 0, 1 = inside the frame
+
+uniform mat3 uMap;      // full output pixel -> source pixel
+uniform int uDecode;    // 1 = sRGB source
+uniform float uGain;    // exposure of this frame against the anchor times the brightening of the burst
+
+vec3 fetch(ivec2 p) {
+    return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
+}
+
+vec3 decode(vec3 c) {
+    c = max(c, vec3(0.0));
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uLuma);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec2 last = vec2(textureSize(uSrc, 0) - ivec2(1));
+    vec3 sum = vec3(0.0);
+    float inside = 1.0;
+    // Averaged before the root: a root of single noisy pixels would lift the shadows
+    for (int k = 0; k < 4; k++) {
+        vec3 h = uMap * vec3(vec2(gid * 2 + ivec2(k & 1, k >> 1)), 1.0);
+        vec2 q = h.xy / h.z;
+        if (!(q.x >= -0.51 && q.y >= -0.51 && q.x <= last.x + 0.51 && q.y <= last.y + 0.51)) {
+            inside = 0.0;
+        }
+        q = clamp(q, vec2(0.0), last);
+        ivec2 i = ivec2(floor(q));
+        vec2 f = q - vec2(i);
+        vec3 c = mix(
+            mix(fetch(i), fetch(i + ivec2(1, 0)), f.x),
+            mix(fetch(i + ivec2(0, 1)), fetch(i + ivec2(1, 1)), f.x), f.y);
+        sum += uDecode != 0 ? decode(c) : c;
+    }
+    sum *= 0.25 * uGain;
+    vec3 u = sqrt(clamp(sum, vec3(0.0), vec3(4.0)) + 0.002);
+    float luma = sqrt(clamp(dot(sum, vec3(0.2126, 0.7152, 0.0722)), 0.0, 4.0) + 0.002);
+    imageStore(uLuma, gid, vec4(luma));
+    imageStore(uColour, gid, vec4(u.r - luma, u.b - luma, 0.0, inside));
+}

@@ -6,6 +6,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -18,6 +19,9 @@ import kotlin.math.sqrt
  * 3. noise map sigma(y) / sqrt(weight), so areas with fewer frames are cleaned harder
  * 4. network on tiles whose border equals its reach (no seams)
  * 5. blend by amount, keep highlights, return to linear light
+ *
+ * Unlike iOS, which mixes the same share of all noise back in: colour noise goes, and brightness noise stays as film-like
+ * grain up to [GRAIN]. A clean photo has none to keep, so it stays clean; nothing is ever added.
  */
 internal object NightDenoiseCore {
     /** Tile edge in photo pixels; even. */
@@ -28,6 +32,10 @@ internal object NightDenoiseCore {
     const val VST_OFFSET = 2e-3f
     const val INPUT_CHANNELS = 13
     const val OUTPUT_CHANNELS = 12
+    /** Strongest grain of a finished photo: standard deviation as a share of white, in the mid tones. */
+    const val GRAIN = 0.024f
+    /** The usual amount; from here to 1 the grain fades out. */
+    private const val USUAL_AMOUNT = 0.85f
 
     /** Weighted linear RGB sums and the weights. */
     class Source(val r: FloatBuffer, val g: FloatBuffer, val b: FloatBuffer, val w: FloatBuffer, val width: Int, val height: Int)
@@ -36,16 +44,41 @@ internal object NightDenoiseCore {
     class Destination(val r: FloatBuffer, val g: FloatBuffer, val b: FloatBuffer)
 
     /** Noise of one frame in linear light times [gain]: variance = a*y + b. */
-    class NoiseModel(val gain: Float, val a: Float, val b: Float) {
+    class NoiseModel(
+        val gain: Float, val a: Float, val b: Float,
+        /** Deviation of the luma against that of a single colour. */
+        val lumaShare: Float = 0.58f,
+        /** Lift by the tone mapping that follows, [NightToneMapper.exponent]. */
+        val exponent: Float = 0.92f
+    ) {
         /** Deviation in the stabilised domain for luma [y] (after gain) and merge weight [weight]. */
         fun sigma(y: Float, weight: Float): Float =
             min(0.6f, sqrt((a * y + b) / ((y + VST_OFFSET) * max(weight, 0.05f))))
     }
 
+    /**
+     * Share of the brightness noise to keep where the stabilised luma is [u] / [KEEP_STEPS] and the noise 1; divide by the
+     * real noise. Tone mapping lifts shadows and their noise with them, so less of it may stay there.
+     */
+    private fun grainCurve(m: NoiseModel) = FloatArray(KEEP_STEPS * 3 / 2 + 1) {
+        val u = max(it.toFloat() / KEEP_STEPS, 0.05f)
+        val light = max(u * u - VST_OFFSET, 2e-4f) / m.gain
+        val power = m.exponent / 2.2f
+        val shown = min(1f, light.pow(power))
+        val slope = power * light.pow(power - 1) * 2 * u / m.gain
+        // As on film: most in the mid tones, least in black and white
+        val tone = 0.45f + 0.55f * (1 - abs(2 * shown - 0.8f)).coerceIn(0f, 1f)
+        GRAIN * tone / (slope * m.lumaShare)
+    }
+
+    private const val KEEP_STEPS = 128
+
     /** NCHW input [1, 13, n, n] to output [1, 12, n, n]; `null` when it failed. */
     fun interface Inference {
         fun run(input: FloatArray, halfEdge: Int): FloatArray?
     }
+
+    private val LUMA = floatArrayOf(0.2126f, 0.7152f, 0.0722f)
 
     private fun mirror(i: Int, n: Int): Int {
         val v = if (i < 0) -i - 1 else i
@@ -69,6 +102,7 @@ internal object NightDenoiseCore {
         if (count < 256) return null
         lum.sort(0, count)
         val gain = 1 / max(1e-3f, lum[((count - 1) * 0.995f).toInt()])
+        val exponent = NightToneMapper.exponent(max(lum[count / 2], 1e-4f), max(lum[count / 5], 1e-4f))
 
         // Energy of a Laplacian with 2 px spacing on 16x16 blocks. Demosaicing and warping correlate neighbours, so a
         // 1 px kernel would read far too little noise.
@@ -79,6 +113,8 @@ internal object NightDenoiseCore {
         val skip = max(1, sqrt(cols.toDouble() * rows / 16_000).toInt())
         val side = block + 2 * pad
         val u = FloatArray(side * side)
+        val laplace = FloatArray(block * block)
+        val shares = ArrayList<Float>()
         val ys = ArrayList<Float>()
         val vs = ArrayList<Float>()
         val planes = arrayOf(s.r, s.g, s.b)
@@ -88,7 +124,8 @@ internal object NightDenoiseCore {
             var energy = 0f
             var luma = 0f
             var weight = 0f
-            for (plane in planes) {
+            laplace.fill(0f)
+            for ((c0, plane) in planes.withIndex()) {
                 for (y in 0 until side) for (x in 0 until side) {
                     val i = (y0 + y) * w + x0 + x
                     u[y * side + x] = sqrt(max(0f, plane[i] / max(s.w[i], 1e-5f)) * gain + VST_OFFSET)
@@ -101,6 +138,7 @@ internal object NightDenoiseCore {
                     val edges = u[up] + u[dn] + u[c - 2] + u[c + 2]
                     val l = (corners - 2 * edges + 4 * u[c]) / 6
                     energy += l * l
+                    laplace[(y - pad) * block + x - pad] += l * LUMA[c0]
                     luma += u[c] * u[c] - VST_OFFSET
                 }
             }
@@ -112,6 +150,7 @@ internal object NightDenoiseCore {
             if (mean > 2e-4f && mean < 0.95f && variance.isFinite() && variance > 1e-9f) {
                 ys.add(mean)
                 vs.add(variance * (mean + VST_OFFSET))
+                shares.add(sqrt(3 * laplace.fold(0f) { sum, l -> sum + l * l } / energy))
             }
         }
         if (ys.size < 48) return null
@@ -134,7 +173,10 @@ internal object NightDenoiseCore {
             }
             rho *= 2
         }
-        return if (bestLoss.isFinite() && bestK.isFinite()) NoiseModel(gain, bestK, bestK * bestRho) else null
+        return if (bestLoss.isFinite() && bestK.isFinite()) {
+            shares.sort()
+            NoiseModel(gain, bestK, bestK * bestRho, shares[shares.size / 2].coerceIn(0.3f, 1f), exponent)
+        } else null
     }
 
     /**
@@ -151,6 +193,9 @@ internal object NightDenoiseCore {
         val area = half * half
         val core = TILE - 2 * HALO
         val strength = amount.coerceIn(0f, 1f)
+        val colour = min(1f, strength / USUAL_AMOUNT)
+        val grainAmount = min(1f, (1 - strength) / (1 - USUAL_AMOUNT))
+        val grain = grainCurve(model)
         val rgb = FloatArray(3 * TILE * TILE)
         val weight = FloatArray(TILE * TILE)
         val luma = FloatArray(area)
@@ -209,16 +254,31 @@ internal object NightDenoiseCore {
             }
             if (out == null) return false
 
-            for (c in 0..2) parallelRows(min(core, h - ty)) { y ->
+            parallelRows(min(core, h - ty)) { y ->
                 val yy = y + HALO
+                val removed = FloatArray(3)
                 for (x in 0 until min(core, w - tx)) {
                     val xx = x + HALO
-                    val noisy = rgb[c * TILE * TILE + yy * TILE + xx]
-                    val clean = out[(c * 4 + (yy and 1) * 2 + (xx and 1)) * area + (yy shr 1) * half + (xx shr 1)]
-                    // Lamps and neon lie far above the noise and outside the trained range
-                    val keep = ((1.25f - noisy) / 0.20f).coerceIn(0f, 1f)
-                    val v = max(0f, noisy + (clean - noisy) * strength * keep)
-                    target[c].put((ty + y) * w + tx + x, max(0f, v * v - VST_OFFSET) / model.gain)
+                    var brightness = 0f
+                    var removedLuma = 0f
+                    for (c in 0..2) {
+                        val noisy = rgb[c * TILE * TILE + yy * TILE + xx]
+                        val clean = out[(c * 4 + (yy and 1) * 2 + (xx and 1)) * area + (yy shr 1) * half + (xx shr 1)]
+                        removed[c] = noisy - clean
+                        removedLuma += LUMA[c] * removed[c]
+                        brightness += LUMA[c] * clean
+                    }
+                    val sigma = input[12 * area + (yy shr 1) * half + (xx shr 1)]
+                    val film = grain[(brightness.coerceIn(0f, 1.5f) * KEEP_STEPS).toInt()] / max(sigma, 1e-4f)
+                    val kept = max(1 - strength, min(0.8f, film) * grainAmount)
+                    for (c in 0..2) {
+                        val noisy = rgb[c * TILE * TILE + yy * TILE + xx]
+                        // Lamps and neon lie far above the noise and outside the trained range
+                        val keep = ((1.25f - noisy) / 0.20f).coerceIn(0f, 1f)
+                        val change = removedLuma * (1 - kept) + (removed[c] - removedLuma) * colour
+                        val v = max(0f, noisy - change * keep)
+                        target[c].put((ty + y) * w + tx + x, max(0f, v * v - VST_OFFSET) / model.gain)
+                    }
                 }
             }
         }

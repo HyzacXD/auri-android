@@ -227,4 +227,46 @@ class IroDenoiserInstrumentedTest {
     @Test
     fun castCorrectionAloneMatchesTheReference() =
         compare("cast", IroDenoiser.Profile(3200f, 6, strength = 1.05f, castCorrectionOnly = true))
+
+    @Test
+    fun colourCleanupTakesBlotchesAndLeavesGrainAndRealColours() {
+        val w = 240
+        val h = 1300  // more than one strip
+        val r = java.util.Random(4)
+        val cells = Array(2) { FloatArray((w / 6 + 1) * (h / 6 + 1)) { r.nextGaussian().toFloat() * 9 } }
+        val truth = IntArray(w * h)
+        val argb = IntArray(w * h) {
+            val x = it % w
+            val y = it / w
+            // A red sign on a grey wall; blotches of 6 px, one brightness noise for all colours
+            val sign = x in 150..210 && y % 300 in 100..200
+            val base = if (sign) intArrayOf(180, 50, 50) else intArrayOf(110, 110, 110)
+            truth[it] = base[0] - base[2]
+            val cell = y / 6 * (w / 6 + 1) + x / 6
+            val grain = r.nextGaussian().toFloat() * 6
+            fun c(v: Float) = v.toInt().coerceIn(0, 255)
+            -0x1000000 or (c(base[0] + grain + cells[0][cell]) shl 16) or (c(base[1] + grain) shl 8) or c(base[2] + grain + cells[1][cell])
+        }
+        val input = MappedImage.from(context.cacheDir, Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888))
+        val profile = IroDenoiser.Profile(1600f, 6, castCorrectionOnly = true, colourCleanup = true)
+        val got = GpuContext.stills.run { IroDenoiser.denoise(this, input, context.cacheDir, profile) }.toBitmap()
+        val px = IntArray(w * h).also { got.getPixels(it, 0, w, 0, 0, w, h) }
+        fun difference(p: Int) = (p shr 16 and 255) - (p and 255)
+        fun luma(p: Int) = 0.25f * (p shr 16 and 255) + 0.5f * (p shr 8 and 255) + 0.25f * (p and 255)
+        fun error(p: IntArray, rows: IntRange, columns: IntRange): Float {
+            var sum = 0.0
+            for (y in rows) for (x in columns) sum += (difference(p[y * w + x]) - truth[y * w + x]).toDouble().let { it * it }
+            return sqrt(sum / (rows.count() * columns.count())).toFloat()
+        }
+        for (rows in listOf(10..90, 1000..1050, 1210..1290)) {
+            val before = error(argb, rows, 10..140)
+            val after = error(px, rows, 10..140)
+            assertTrue("$rows: colour $before -> $after", after < before * 0.35f)
+        }
+        val inSign = 420..480
+        val red = inSign.flatMap { y -> (165..195).map { difference(px[y * w + it]) } }.average()
+        assertTrue("sign $red of 130", red > 118)
+        val change = px.indices.sumOf { abs(luma(px[it]) - luma(argb[it])).toDouble() } / px.size
+        assertTrue("brightness $change", change < 1.0)
+    }
 }

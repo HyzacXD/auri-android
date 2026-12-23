@@ -35,6 +35,7 @@ Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide
 
 ## Lane 6: Night and Long Exposure
 
+- Night frames are aligned in tiles of 32 pixels after a common starting transform, and each spot counts by how well it matches the reference, judged against noise measured on the burst itself. Some brightness noise is left on purpose, as grain.
 - The night network runs on the GPU (`night_conv.comp`, weights read from the ONNX file), with ONNX Runtime on the CPU as fallback.
   A GPU is used only after it reproduced the bundled reference, agreed with the CPU and beat it by 10 % (`GpuTrial`; again after a
   driver, system or app update). It starts with 16-bit arithmetic and falls back to 32-bit. If a tile fails, the CPU repeats it and
@@ -81,7 +82,7 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **Front camera photos are mirrored like the viewfinder.** On Android JPEG and viewfinder differ otherwise.
 - **No depth camera** takes the place of LiDAR; the aperture effect uses the depth network.
 - **Leaving the app** starts a short foreground service only while photos are still being processed.
-- **Full-resolution sensor mode** (Ultra Pixel, 40 MP and more) is written for phones that offer it to other apps, but no such device was available: untested.
+- **Full-resolution sensor mode** (Ultra Pixel, 40 MP and more) is written for phones that offer it to other apps, but no such device was available: untested. Since 1.1 Auri asks for it in turn through the maker's own switch (Xiaomi, MediaTek), Android's mode and large sizes in the normal list, once per camera and system version, and remembers the way that worked. Only the size of the photo is checked, not whether its detail is real.
 
 ## Lanes 9 and 11 — camera screen, intro, overlays, sound
 

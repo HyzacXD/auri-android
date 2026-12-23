@@ -17,7 +17,7 @@ import kotlin.math.sqrt
  * Classic denoiser for finished Night and Long Exposure photos (`IroSotaDenoiser.swift`): green-cast correction in
  * dark corners, patch non-local means on luma, three à-trous scales, then a little detail back.
  *
- * Runs in strips; at most three images of one strip (24 B/px of [STRIP] + 2 [HALO] rows) are on the GPU.
+ * Runs in strips; at most three images of one strip (24 B/px of [STRIP] rows and their halo) are on the GPU.
  */
 object IroDenoiser {
     class Profile(
@@ -27,7 +27,9 @@ object IroDenoiser {
         val preserveStars: Boolean = false,
         strength: Float = 1f,
         /** Only the corner cast and shadow roll-off: smoothing a photo the network already cleaned costs detail. */
-        val castCorrectionOnly: Boolean = false
+        val castCorrectionOnly: Boolean = false,
+        /** Even out colour over a wide area and leave brightness alone: grain may stay, coloured blotches may not. */
+        val colourCleanup: Boolean = false
     ) {
         val iso = max(50f, iso)
         val frameCount = max(1, frameCount)
@@ -39,6 +41,8 @@ object IroDenoiser {
     private const val STRIP = 1024
     /** Reach of all passes together is 21 rows: stars 2, patches 4, wavelets 2 + 4 + 8, detail 1. */
     private const val HALO = 24
+    /** With [Profile.colourCleanup]: 2 + 4 + 8 + 16 + 32. */
+    private const val WIDE_HALO = 66
 
     /** A cleaned copy of [image], which stays the caller's. */
     fun denoise(gpu: Gpu, image: MappedImage, directory: File, profile: Profile): MappedImage {
@@ -48,14 +52,15 @@ object IroDenoiser {
         var done = false
         try {
             val passes = if (profile.strength > 0.01f && w >= 32 && h >= 32) Passes(profile, probe(image.slice(0, h), w, h), w, h) else null
+            val halo = if (profile.colourCleanup) WIDE_HALO else HALO
             for (y0 in 0 until h step STRIP) {
                 val y1 = min(h, y0 + STRIP)
                 if (passes == null) {
                     out.slice(y0, y1 - y0).put(image.slice(y0, y1 - y0))
                     continue
                 }
-                val top = max(0, y0 - HALO)
-                val bottom = min(h, y1 + HALO)
+                val top = max(0, y0 - halo)
+                val bottom = min(h, y1 + halo)
                 passes.run(gpu, image.rows(gpu, top, bottom - top), top).use { clean ->
                     val part = CiOps.crop(gpu, clean, 0, y0 - top, w, y1 - y0).use { gpu.download(it) }
                     out.write(part, y0)
@@ -119,6 +124,13 @@ object IroDenoiser {
                     float("uGreenCorner", s.green * greenDamp)
                 }
             }
+            if (p.colourCleanup) for (s in COLOUR_SCALES) x = pass("iro_atrous.comp", x) {
+                int("uStep", s.step)
+                float("uLumaSigma", 1e-4f)
+                float("uChromaSigma", s.chroma)
+                float("uGuideSigma", s.guide)
+                float("uGreenCorner", 0f)
+            }
             return pass("iro_finish.comp", x) {
                 float("uDetail", if (p.castCorrectionOnly) 0f else if (p.preserveStars) 0.14f else 0.24f)
                 float("uDetailGate", (sigma * 1.35f).coerceIn(0.012f, 0.06f))
@@ -133,6 +145,10 @@ object IroDenoiser {
     private val SCALES = listOf(
         Scale(1, 0.78f, 2.35f, 1.55f, 0.15f), Scale(2, 0.62f, 3.10f, 1.85f, 0.35f), Scale(4, 0.44f, 3.90f, 2.15f, 0.65f)
     )
+
+    /** Wide enough for the blotches the network leaves; colour still stops at outlines, seen through the grain. */
+    private val COLOUR_SCALES = listOf(1 to 0.10f, 2 to 0.08f, 4 to 0.06f, 8 to 0.05f, 16 to 0.04f)
+        .map { (step, chroma) -> Scale(step, 0f, chroma, 0.07f, 0f) }
 
     /** Noise and the colour cast of dark corners, measured on 256x256 samples of [rgba]. */
     internal fun probe(rgba: ByteBuffer, w: Int, h: Int): Probe {

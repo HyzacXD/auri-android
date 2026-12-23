@@ -1,0 +1,104 @@
+#version 310 es
+// How far a frame may be trusted at each half-size pixel: 1 where it differs from the anchor by noise only, 0 where something moved.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRef;
+layout(binding = 1) uniform highp sampler2D uAlt;
+layout(binding = 2) uniform highp sampler2D uRefColour;
+layout(binding = 3) uniform highp sampler2D uAltColour;
+layout(binding = 4) uniform highp sampler2D uFlow;
+layout(binding = 5) uniform highp sampler2D uCurve;  // measured variance of the difference by brightness: x single pixels, y 4x4 means
+layout(binding = 6) uniform highp sampler2D uGains;  // row 0 by tile row, row 1 by tile column: factors for the roots of light
+layout(r32f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uCurveMax;    // brightness of the last entry of uCurve
+
+vec2 shiftAt(vec2 halfPixel) {
+    // Between tile centres, unless the neighbours move differently: then the nearest tile alone
+    ivec2 grid = textureSize(uFlow, 0);
+    vec2 c = (halfPixel + 0.5) / 16.0 - 0.5;
+    vec2 i = floor(c);
+    vec2 t = c - i;
+    ivec2 a = clamp(ivec2(i), ivec2(0), grid - 1);
+    ivec2 b = clamp(ivec2(i) + 1, ivec2(0), grid - 1);
+    vec2 f00 = texelFetch(uFlow, a, 0).xy;
+    vec2 f10 = texelFetch(uFlow, ivec2(b.x, a.y), 0).xy;
+    vec2 f01 = texelFetch(uFlow, ivec2(a.x, b.y), 0).xy;
+    vec2 f11 = texelFetch(uFlow, b, 0).xy;
+    if (max(length(f10 - f00), max(length(f01 - f00), length(f11 - f00))) > 1.5) {
+        return texelFetch(uFlow, clamp(ivec2(floor(c + 0.5)), ivec2(0), grid - 1), 0).xy;
+    }
+    return mix(mix(f00, f10, t.x), mix(f01, f11, t.x), t.y);
+}
+
+float gainAt(vec2 p) {
+    vec2 grid = vec2(textureSize(uFlow, 0));
+    vec2 t = clamp((p + 0.5) / 16.0 - 0.5, vec2(0.0), grid - 1.0);
+    ivec2 a = ivec2(floor(t));
+    ivec2 b = min(a + 1, ivec2(grid) - 1);
+    vec2 f = t - vec2(a);
+    return mix(texelFetch(uGains, ivec2(a.y, 0), 0).r, texelFetch(uGains, ivec2(b.y, 0), 0).r, f.y)
+        * mix(texelFetch(uGains, ivec2(a.x, 1), 0).r, texelFetch(uGains, ivec2(b.x, 1), 0).r, f.x);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec2 shift = shiftAt(vec2(gid));
+    vec2 scale = 1.0 / vec2(size);
+    float gain = gainAt(vec2(gid));
+    float n = 0.0;
+    float sumR = 0.0;
+    float sumD = 0.0;
+    float sumD2 = 0.0;
+    vec2 sumC = vec2(0.0);
+    float low = 1e9;
+    float high = -1e9;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            ivec2 p = clamp(gid + ivec2(x, y), ivec2(0), size - 1);
+            vec2 q = (vec2(p) + shift + 0.5) * scale;
+            vec4 colour = textureLod(uAltColour, q, 0.0);
+            if (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0 || colour.a < 0.99) {
+                continue;
+            }
+            float r = texelFetch(uRef, p, 0).r;
+            float d = textureLod(uAlt, q, 0.0).r * gain - r;
+            sumR += r;
+            sumD += d;
+            sumD2 += d * d;
+            sumC += colour.rg * gain - texelFetch(uRefColour, p, 0).rg;
+            if (abs(x) < 2 && abs(y) < 2) {
+                low = min(low, r);
+                high = max(high, r);
+            }
+            n += 1.0;
+        }
+    }
+    if (n < 12.5) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
+    }
+    float k = 1.0 / n;
+    float entries = float(textureSize(uCurve, 0).x);
+    vec2 noise = textureLod(uCurve, vec2((clamp(sumR * k / uCurveMax, 0.0, 1.0) * (entries - 1.0) + 0.5) / entries, 0.5), 0.0).xy;
+    // At an outline, a tenth of a pixel of error is no movement. But around lamps, where noise is no problem, one sharp
+    // frame is better than several that nearly fit
+    float edge = max(0.0, high - low - 4.0 * sqrt(0.5 * noise.x));
+    float slack = min(0.0225 * edge * edge, 2.0 * noise.x);
+    float mean = sumD * k;
+    float patchTest = mean * mean / (noise.y + 0.25 * slack);
+    float pixelTest = sumD2 * k / (noise.x + slack);
+    // Red and blue are noisier than luma, which is mostly green
+    float colourTest = dot(sumC, sumC) * k * k / (6.0 * noise.y + slack);
+    float w = exp(-(0.45 * max(0.0, patchTest - 3.0) + 1.6 * max(0.0, pixelTest - 1.9) + 0.45 * max(0.0, colourTest - 3.0)));
+    imageStore(uOut, gid, vec4(w < 0.03 ? 0.0 : w, 0.0, 0.0, 0.0));
+}

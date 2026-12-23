@@ -74,6 +74,14 @@ internal object NightToneMapper {
         private fun bin(v: Float) = (sqrt(v.coerceIn(0f, 1f)) * (BINS - 1)).toInt()
     }
 
+    /** How much a dark scene is lifted: light to this power. [median] and [p20]: percentiles of the light above black. */
+    fun exponent(median: Float, p20: Float): Float {
+        val key = 0.175f
+        val base = if (median < key) (ln(key) / ln(median)).coerceIn(0.42f, 0.92f) else 0.92f
+        val shadowExtra = if (p20 < 0.045f) ((0.045f - p20) * 4.2f).coerceIn(0f, 0.18f) else 0f
+        return max(0.38f, base - shadowExtra)
+    }
+
     /** Linear light in [r], [g], [b]; writes RGBA8 to [out] from its start. */
     fun render(r: FloatBuffer, g: FloatBuffer, b: FloatBuffer, width: Int, height: Int, out: ByteBuffer) {
         val n = width * height
@@ -84,8 +92,8 @@ internal object NightToneMapper {
             for (i in (n.toLong() * p / parts).toInt() until (n.toLong() * (p + 1) / parts).toInt()) h.add(r[i], g[i], b[i])
             synchronized(total) { total.add(h) }
         }
-        fun percentile(hist: IntArray, p: Float): Float {
-            val target = (n * p).toInt()
+        fun percentile(hist: IntArray, p: Float, count: Int = n): Float {
+            val target = (count * p).toInt()
             var c = 0
             for (i in 0 until BINS) {
                 c += hist[i]
@@ -94,12 +102,16 @@ internal object NightToneMapper {
             return 1f
         }
 
-        // Black points per channel, held near the luma one: clipping red and blue first would leave dark corners green
-        val bp = min(percentile(total.y, 0.002f) * 0.85f, 0.005f)
-        fun raw(hist: IntArray) = min(percentile(hist, 0.002f) * 0.9f, 0.006f)
-        val bpR = bp + (raw(total.r) - bp) * 0.45f
-        val bpB = bp + (raw(total.b) - bp) * 0.45f
-        val bpG = max(bp + (raw(total.g) - bp) * 0.55f, min(bpR, bpB))
+        // Black points per channel, held near the luma one: clipping red and blue first would leave dark corners green.
+        // From means of 8x8 pixels: the darkest single pixels are noise, and with a black point down there a very dark
+        // photo would turn out the brighter and flatter the noisier it is
+        val dark = blocks(r, g, b, width, height)
+        val darkCount = dark.y.sum()
+        val bp = min(percentile(dark.y, 0.002f, darkCount) * 0.85f, 0.005f)
+        fun raw(hist: IntArray) = min(percentile(hist, 0.002f, darkCount) * 0.9f, 0.006f)
+        val bpR = bp + (raw(dark.r) - bp) * 0.45f
+        val bpB = bp + (raw(dark.b) - bp) * 0.45f
+        val bpG = max(bp + (raw(dark.g) - bp) * 0.55f, min(bpR, bpB))
         val invR = 1 / max(1e-4f, 1 - bpR)
         val invG = 1 / max(1e-4f, 1 - bpG)
         val invB = 1 / max(1e-4f, 1 - bpB)
@@ -108,10 +120,7 @@ internal object NightToneMapper {
         // Lift dark scenes, more so when the shadows are deep
         val median = max((percentile(total.y, 0.50f) - bp) * invBp, 1e-4f)
         val p20 = max((percentile(total.y, 0.20f) - bp) * invBp, 1e-4f)
-        val key = 0.175f
-        val baseExp = if (median < key) (ln(key) / ln(median)).coerceIn(0.42f, 0.92f) else 0.92f
-        val shadowExtra = if (p20 < 0.045f) ((0.045f - p20) * 4.2f).coerceIn(0f, 0.18f) else 0f
-        val exponent = max(0.38f, baseExp - shadowExtra)
+        val exponent = exponent(median, p20)
 
         // A quarter of the way to grey-world
         var wR = 1f
@@ -199,6 +208,29 @@ internal object NightToneMapper {
                 out.put(i * 4 + 3, -1)
             }
         }
+    }
+
+    /** Histogram of the means of 8x8 pixels. */
+    private fun blocks(r: FloatBuffer, g: FloatBuffer, b: FloatBuffer, width: Int, height: Int): Histogram {
+        val total = Histogram()
+        val columns = max(1, width / 8)
+        parallelRows(max(1, height / 8)) { by ->
+            val h = Histogram()
+            for (bx in 0 until columns) {
+                var sr = 0f
+                var sg = 0f
+                var sb = 0f
+                for (y in 0..7) for (x in 0..7) {
+                    val i = min(by * 8 + y, height - 1) * width + min(bx * 8 + x, width - 1)
+                    sr += r[i]
+                    sg += g[i]
+                    sb += b[i]
+                }
+                h.add(sr / 64, sg / 64, sb / 64)
+            }
+            synchronized(total) { total.add(h) }
+        }
+        return total
     }
 
     /** Illumination in stops on a 1/8 grid: the darkest quarter of each cell, smoothed without crossing edges. */

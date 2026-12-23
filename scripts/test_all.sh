@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every instrumented test, in small groups on fresh emulators: one long run wears the emulator out and hides hung tests.
-# Usage: scripts/test_all.sh [part of a class name]     build first, see push.md
+# Usage: scripts/test_all.sh [part of class names, a|b for several]     build first, see push.md
 # Settings: AURI_AVD (auri34), AURI_EMULATOR_MB (limit for the emulator, 7000), AURI_LOGS (folder for the logs)
 set -u
 cd "$(dirname "$0")/.." && source scripts/env.sh

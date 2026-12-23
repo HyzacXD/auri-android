@@ -36,6 +36,7 @@ import com.auri.camera.raw.RawRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -251,7 +252,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.NIGHT, NormalAlgo.HARDWARE_ISP, null)
             MediaExport.savePhoto(app, photo, exif, "${filterName(params)} Night", ultraHdr = params.ultraHdr)
             val ai = if (s.usedNeuralDenoise) " · AI Denoise" else ""
-            return Developed(photo, master, exif, "Night Stack: ${s.frameCount}/${frames.size} frames aligned & fused$ai")
+            return Developed(photo, master, exif, "Night Stack: ${"%.1f".format(Locale.US, s.effectiveFrames)} of ${frames.size} frames merged$ai")
         } finally {
             stack?.let { s -> GpuContext.stills.submit { s.close() } }
         }
@@ -272,11 +273,11 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
                 raw.meta.copy(lensShading = null)
             )
             return GpuContext.stills.submit {
-                RawDeveloper.developSingle(this, part, RawDevelopmentStyle.NIGHT_RAW, printTiming = false).use { FrameAligner.sharpness(this, it.image) }
+                RawDeveloper.developSingle(this, part, RawDevelopmentStyle.NIGHT_RAW, printTiming = false).use { FrameAligner.steadySharpness(this, it.image) }
             }
         }
         val b = f.jpeg?.let { ImagePipelinePhotos.decodeUpright(it, 1600) } ?: return 0f
-        return GpuContext.stills.submit { upload(b).use { FrameAligner.sharpness(this, it) } }.also { b.recycle() }
+        return GpuContext.stills.submit { upload(b).use { FrameAligner.steadySharpness(this, it) } }.also { b.recycle() }
     }
 
     /** Loads the frame, upright and cut to the body's shape. */
