@@ -43,7 +43,8 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     val jpegSize: Size? = pick(map?.getOutputSizes(ImageFormat.JPEG), 17_000_000)
 
     /** Ways to a photo with all pixels of the sensor, the best first. */
-    val fullRes: List<FullRes> = FullRes.of(chars, requestKeys, capabilities.toSet(), aspect)
+    private val ownFullRes = FullRes.of(chars, requestKeys, capabilities.toSet(), aspect)
+    val fullRes: List<FullRes> get() = FullRes.simulated ?: ownFullRes
 
     /** The largest viewfinder stream of the sensor's shape whose long side is at most [longSide]. */
     fun previewSize(longSide: Int): Size =

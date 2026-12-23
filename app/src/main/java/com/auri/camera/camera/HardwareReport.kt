@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Build
 import com.auri.camera.aperture.ApertureEngine
 import com.auri.camera.ml.npu.Npu
@@ -26,7 +27,7 @@ internal object HardwareReport {
             val i = t.info
             val via = if (route != null && route.zoomAtNative != 1.0) " (through logical id)" else ""
             appendLine(String.format(Locale.US, "Sensor: id %s%s · f/%.1f · ISO %.0f–%.0f", i.id, via, i.aperture, i.limits.minIso, i.limits.maxIso))
-            appendLine("Max Photo Resolution: ${t.fullRes.firstOrNull()?.size ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
+            appendLine("Max Photo Resolution: ${t.fullRes.firstOrNull { !it.isGuess }?.size ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
             appendLine("Full resolution: $fullRes")
             appendLine("RAW DNG: ${if (i.hasRaw) "Yes" else "No"} · Manual exposure: ${if (i.hasManualSensor) "Yes" else "No"} · OIS: ${if (i.hasOis) "Yes" else "No"}")
         }
@@ -40,6 +41,30 @@ internal object HardwareReport {
     fun makersKeys(t: CameraTraits): String = "Maker's keys of camera ${t.id}: " +
         (t.chars.keys.map { it.name } + t.requestKeys + t.sessionKeys).distinct().filter { !it.startsWith("android.") && VENDOR.containsMatchIn(it) }
             .joinToString(" ").ifEmpty { "none" }
+
+    /** The largest pictures the camera lists, with those of the full-resolution mode, if it has one. */
+    fun sizes(t: CameraTraits): List<String> {
+        val c = t.chars
+        fun large(map: StreamConfigurationMap?) = map?.let { m ->
+            FORMATS.mapNotNull { (name, format) ->
+                listOfNotNull(m.getOutputSizes(format), m.getHighResolutionOutputSizes(format)).flatMap { it.asList() }
+                    .maxByOrNull { it.width.toLong() * it.height }?.let { "$name $it" }
+            }.joinToString(" · ")
+        }?.ifEmpty { null } ?: "none"
+        return listOfNotNull(
+            "Sensor of camera ${t.id}: ${c[CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE]}",
+            "Largest listed: ${large(c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP])}",
+            if (Build.VERSION.SDK_INT >= 31) "In full-resolution mode: ${large(c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION])}" else null
+        )
+    }
+
+    /** What the maker says about the sensor, where it is a number. */
+    fun makersValues(t: CameraTraits): List<String> = t.chars.keys.map { it.name }.filter { !it.startsWith("android.") && VENDOR.containsMatchIn(it) }
+        .mapNotNull { name ->
+            val value = FullRes.vendor(t.chars, name, IntArray::class.java)?.asList() ?: FullRes.vendor(t.chars, name, ByteArray::class.java)?.asList()
+                ?: FullRes.vendor(t.chars, name, FloatArray::class.java)?.asList()
+            value?.let { "$name = ${it.take(12).joinToString(" ")}${if (it.size > 12) " ... (${it.size})" else ""}" }
+        }
 
     fun cameras(manager: CameraManager): String = buildString {
         appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.HARDWARE}")
@@ -56,7 +81,8 @@ internal object HardwareReport {
             val map = c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
             for ((name, format) in FORMATS) map?.getOutputSizes(format)?.let { appendLine("  $name ${it.take(6).joinToString(" ")}") }
             map?.getOutputSizes(SurfaceTexture::class.java)?.let { appendLine("  viewfinder ${it.take(6).joinToString(" ")}") }
-            appendLine("  full resolution " + t.fullRes.joinToString(" · ") { "${it.way} ${it.size}" }.ifEmpty { "none" })
+            appendLine("  full resolution " + t.fullRes.joinToString(" · ") { "${it.way} ${it.size}${if (it.isGuess) " (not listed)" else ""}" }.ifEmpty { "none" })
+            for (line in sizes(t) + makersValues(t)) appendLine("  $line")
             appendLine("  " + makersKeys(t))
             if (Build.VERSION.SDK_INT >= 29) c[CameraCharacteristics.SCALER_MANDATORY_STREAM_COMBINATIONS]?.let { appendLine("  ${it.size} guaranteed stream combinations") }
             appendLine("  request keys: " + c.availableCaptureRequestKeys.joinToString(" ") { it.name.removePrefix("android.") })

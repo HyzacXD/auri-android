@@ -143,7 +143,7 @@ class CameraEngine(
 
     private class FullRoute(val route: LensRoute, val full: FullRes) {
         val camera get() = route.camera.id
-        override fun toString() = "${full.way} ${full.size} on camera ${route.camera.id}"
+        override fun toString() = "${full.way} ${full.size}${if (full.isGuess) " (not listed)" else ""} on camera ${route.camera.id}"
     }
     private var bringUpJob: Job? = null
     private var surface: Surface? = null
@@ -970,7 +970,7 @@ class CameraEngine(
         trial(onEnd = { if (_fullResTest.value?.startsWith("Testing") == true) _fullResTest.value = "Stopped. Try again with the viewfinder running." }) {
             fullMemory.forget()
             val lines = ArrayList<String>()
-            val routes = fullRoutes()
+            val routes = fullRoutes(guesses = true)
             var found = false
             for ((n, way) in routes.withIndex()) {
                 _fullResTest.value = "Testing way ${n + 1} of ${routes.size}..."
@@ -992,7 +992,7 @@ class CameraEngine(
                 found = found || works
             }
             if (routes.isEmpty()) lines += "This lens offers no way to its full resolution."
-            link.traits?.let { lines += HardwareReport.makersKeys(it) }
+            link.traits?.let { lines += HardwareReport.sizes(it) + HardwareReport.makersValues(it) + HardwareReport.makersKeys(it) }
             _fullResTest.value = lines.joinToString("\n")
         }
     }
@@ -1018,10 +1018,11 @@ class CameraEngine(
 
     /**
      * The ways of the current lens that may work, the best first. Only cameras that show the lens's own view, not a crop
-     * of another.
+     * of another. [guesses]: also those that the camera does not list and that have not been shown to work.
      */
-    private fun fullRoutes(): List<FullRoute> = lens?.routes.orEmpty().filter { it.zoomAtNative == 1.0 }
+    private fun fullRoutes(guesses: Boolean = false): List<FullRoute> = lens?.routes.orEmpty().filter { it.zoomAtNative == 1.0 }
         .flatMap { r -> traits[r.camera.id]?.fullRes.orEmpty().map { FullRoute(r, it) } }
+        .filter { !it.full.isGuess || guesses || fullMemory.best(it.camera) == it.full.way }
         .filter { !fullMemory.isOut(it.camera, it.full.way) }.sortedBy { fullMemory.rank(it.camera, it.full.way) }
 
     /** Starts the first full-resolution session this phone accepts. `null`: none, and the normal session runs. */

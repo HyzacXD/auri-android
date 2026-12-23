@@ -161,6 +161,24 @@ class CameraEngineInstrumentedTest {
     }
 
     @Test
+    fun fullResolutionTestSurvivesARefusalAndTellsTheSizes() {
+        useCamera(front = false)
+        try {
+            // A size the camera does not list, as on phones that name a switch but no size for it
+            FullRes.simulated = listOf(FullRes(FullRes.Way.LISTED, android.util.Size(8192, 6144), isGuess = true))
+            engine.testFullRes()
+            val told = await("result", 40_000, engine.fullResTest) { it != null && !it.startsWith("Testing") }!!
+            Log.i(TAG, "[TEST] $told")
+            assertTrue(told, told.startsWith("NO  LISTED 8192x6144 (not listed)") && "Largest listed: JPEG" in told)
+        } finally {
+            FullRes.simulated = null
+        }
+        await("viewfinder again", 20_000, engine.status) { it.isRunning }
+        shoot(CaptureMode.NORMAL)
+        assertTrue(toasts.toString(), toasts.isEmpty())
+    }
+
+    @Test
     fun viewfinderControlsAndLenses() {
         Log.i(TAG, "[TEST] ${engine.hardwareReport()}\n${engine.cameraReport().take(3000)}")
         assertEquals("the back camera of the emulator cannot zoom", 1, engine.status.value.lensStops.size)
