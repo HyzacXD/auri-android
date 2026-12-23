@@ -1,0 +1,55 @@
+#version 310 es
+// Where a long exposure stood still, at half size: 1 = no more change than noise and a slightly unsteady hand explain.
+precision highp float;
+precision highp int;
+precision highp image2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+layout(std430, binding = 0) readonly buffer Motion { vec2 motion[]; };  // running mean and squared deviation of sqrt(light)
+
+uniform ivec2 uSize;   // size of this strip
+uniform int uY0;       // photo row of its first row
+uniform float uFrames;
+uniform vec4 uNoise0;
+uniform vec4 uNoise1;
+
+float mean(ivec2 p) {
+    p = clamp(p, ivec2(0), uSize - 1);
+    return motion[p.y * uSize.x + p.x].x;
+}
+
+float noise(float root) {
+    float k = clamp(root, 0.0, 1.0) * 7.0;
+    int i = min(int(k), 6);
+    float a = i < 4 ? uNoise0[i] : uNoise1[i - 4];
+    float b = i < 3 ? uNoise0[i + 1] : uNoise1[i - 3];
+    return mix(a, b, k - float(i));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    ivec2 p = ivec2(gid.x * 2, gid.y * 2 - uY0);
+    if (gid.x >= size.x || gid.y >= size.y || p.y < 0 || p.y >= uSize.y) {
+        return;
+    }
+    float change = 0.0;
+    float most = 0.0;
+    float edge = 0.0;
+    for (int y = 0; y < 2; y++) {
+        for (int x = 0; x < 2; x++) {
+            ivec2 q = clamp(p + ivec2(x, y), ivec2(0), uSize - 1);
+            float v = motion[q.y * uSize.x + q.x].y / max(1.0, uFrames - 1.0);
+            change += v * 0.25;
+            most = max(most, v);
+            vec2 g = vec2(mean(q + ivec2(1, 0)) - mean(q - ivec2(1, 0)), mean(q + ivec2(0, 1)) - mean(q - ivec2(0, 1))) * 0.5;
+            edge = max(edge, dot(g, g));
+        }
+    }
+    float root = mean(p);
+    float n = noise(root) / max(0.06, 2.0 * root);
+    float expected = 1.6 * n * n + 0.5 * edge + 1.2e-5;
+    imageStore(uOut, gid, vec4(1.0 - smoothstep(1.5, 4.0, change / expected), most, 0.0, 1.0));
+}

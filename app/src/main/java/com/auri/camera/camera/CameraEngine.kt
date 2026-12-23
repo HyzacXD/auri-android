@@ -35,6 +35,7 @@ import com.auri.camera.model.DeviceCaptureOrientation
 import com.auri.camera.model.ExifMetadata
 import com.auri.camera.model.LensSwitchFX
 import com.auri.camera.model.ManualCamParams
+import com.auri.camera.model.LongExposureMode
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.RenderParams
 import com.auri.camera.raw.RawCapturePolicy
@@ -52,6 +53,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -167,6 +169,8 @@ class CameraEngine(
     private var exposure = Exposure(1.0 / 120, 100f)
     /** The camera reports its exposure; not every one does. */
     private var measured = false
+    /** Exposure of the newest frame, whatever set it. */
+    private val lastResult = MutableStateFlow(Exposure(0.0, 0f))
     private var focusDioptres = 0f
     private var lastTelemetry = 0L
     /** Frame number, AF state and AE state of the newest viewfinder frame. */
@@ -377,10 +381,12 @@ class CameraEngine(
 
     private fun plans(t: CameraTraits): List<StreamPlan> {
         if (mode == CaptureMode.LONG_EXP) {
-            val cap = LongExposureAccumulator.config(app, settings.longExpMode.value).let { max(it.maxWidth, it.maxHeight) }
-            // The sums take 20 bytes a pixel
+            val scene = settings.longExpMode.value
+            val cap = LongExposureAccumulator.frameEdge(app, scene)
+            // The sums take up to 36 bytes a pixel
             val size = if (memory < 7_000_000_000L) min(cap, 2560) else cap
-            return listOf(StreamPlan(t.previewSize(size), null, null), StreamPlan(t.previewSize(VIEW), null, null))
+            val plain = listOf(StreamPlan(t.previewSize(size), null, null), StreamPlan(t.previewSize(VIEW), null, null))
+            return if (LongExposureAccumulator.takesSharpPhoto(scene)) listOf(StreamPlan(t.previewSize(size), t.jpegSize, null)) + plain else plain
         }
         val view = t.previewSize(VIEW)
         val raw = t.rawSize.takeIf { t.info.hasRaw }
@@ -481,6 +487,7 @@ class CameraEngine(
         val iso = (r[CaptureResult.SENSOR_SENSITIVITY] ?: 0) * (r[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST] ?: 100) / 100f
         measured = sec > 0 && iso > 0
         if (special == null && measured) exposure = Exposure(sec, iso)
+        if (measured) lastResult.value = Exposure(sec, iso)
         r[CaptureResult.LENS_FOCUS_DISTANCE]?.let { focusDioptres = it }
         val af = r[CaptureResult.CONTROL_AF_STATE]
         val ae = r[CaptureResult.CONTROL_AE_STATE]
@@ -785,7 +792,7 @@ class CameraEngine(
                     }
                 }
                 if (flash) meterFlash()
-                specs += StillSpec(true, rawCount == 1, quality, controls.copy(flash = flash), s.rotation)
+                specs += StillSpec(true, rawCount == 1, quality, controls.copy(flash = flash, zeroLag = settings.zeroShutterLag.value && !flash), s.rotation)
                 val shots = link.shoot(specs)
                 val timeout = SHOT_LIMIT + (specs.sumOf { it.controls.exposure?.sec ?: 0.5 } * 1000).toLong()
                 val jpeg = try {
@@ -1142,14 +1149,18 @@ class CameraEngine(
                 delay(80)
             }
         }
+        // While the lens settles anyway
+        val watched = if (camera.hasManualSensor && base.exposure == null) scope.async { watchMotion() } else null
         val held = holdFocus(700)
         try {
+            val motion = watched?.await()
             val slow = if (camera.hasManualSensor) {
-                ExposurePlans.night(exposure, camera.limits, tripod, _zoom.value.zoom, _telemetry.value.sceneTier, camera.hasOis)
+                ExposurePlans.night(exposure, camera.limits, tripod, _zoom.value.zoom, _telemetry.value.sceneTier, camera.hasOis, motion)
             } else null
+            Log.i(TAG, "night: $motion, tripod $tripod, ${exposure.label} -> ${slow?.label}")
             val frameSize = if (raw) rawBytes() else jpegBytes()
             // One more for the short frame
-            val target = max(1, gate.framesThatFit(ExposurePlans.nightFrames(slow != null, seconds, tripod) + 1, frameSize) - 1)
+            val target = max(1, gate.framesThatFit(ExposurePlans.nightFrames(slow != null, seconds, tripod, slow?.sec ?: 0.1) + 1, frameSize) - 1)
             val controls = base.copy(exposure = slow ?: base.exposure, aeLock = true, awbLock = true)
             val spec = StillSpec(!raw, raw, StillQuality.MERGE, controls, s.rotation)
             val timeout = SHOT_LIMIT + ((slow?.sec ?: 0.2) * IN_FLIGHT * 1000).toLong()
@@ -1183,8 +1194,21 @@ class CameraEngine(
             enqueue(NightJob(s, (taken.size + if (highlight != null) 1 else 0) * frameSize, taken, highlight, tripod), seen = seen)
         } finally {
             clock.cancel()
+            watched?.cancel()
             withContext(NonCancellable) { if (held) releaseFocus() }
         }
+    }
+
+    /** Movement in the viewfinder during the next moments, or `null` when it cannot be told. */
+    private suspend fun watchMotion(): SceneMotion? {
+        val meter = MotionMeter()
+        try {
+            live.onSmallFrame = { gray, timeNs -> meter.add(gray, timeNs) }
+            delay(MOTION_MS)
+        } finally {
+            live.onSmallFrame = null
+        }
+        return live.idle { meter.result() }
     }
 
     private fun sameExposure(a: Frame, b: Frame): Boolean {
@@ -1215,34 +1239,37 @@ class CameraEngine(
         val seconds = settings.longExpSeconds.value.toDouble()
         val o = level.value.orientation
         val s = shot(CaptureMode.LONG_EXP, o)
-        val config = LongExposureAccumulator.config(app, scene)
         val stream = link.plan!!.preview
         // No larger than the frames: more pixels would only cost memory
-        val (w, h) = ExposurePlans.longExposureSize(s.params.body, o, min(max(config.maxWidth, config.maxHeight), max(stream.width, stream.height)))
-        val stack = LongExposureAccumulator(app, w, h, scene, exposure.iso)
+        val (w, h) = ExposurePlans.longExposureSize(s.params.body, o, min(LongExposureAccumulator.frameEdge(app, scene), max(stream.width, stream.height)))
+        val steady = level.value.isTripodSteady
+        val fixed = if (s.traits.info.hasManualSensor) base.exposure?.let { ExposurePlans.LongPlan(it) }
+            ?: ExposurePlans.longExposure(scene, exposure, s.traits.info.limits, steady, live.clippedShare(), seconds) else null
+        val x = fixed?.exposure
+        val stack = LongExposureAccumulator(app, w, h, scene, x?.iso ?: exposure.iso, fixed?.gain ?: 1f)
         val title = scene.fullTitle.uppercase()
         feedback.shutter(isCurtain = true, isX2D = false)
         _capture.update {
             it.copy(
                 isCapturing = true, longElapsedSec = 0.0, longTargetSec = seconds, longFrames = 0, progress = 0.0,
-                label = if (seconds > 0) "$title · ${seconds.toInt()}s" else "$title · BULB"
+                label = (if (seconds > 0) "$title · ${seconds.toInt()}s" else "$title · BULB") + (x?.let { " · ${it.label}" } ?: "")
             )
         }
         _fx.update { it.copy(longPreview = live.snapshot()) }
-        val exif = liveExif(s)
+        val exif = liveExif(s).let { e -> if (x != null) e.copy(exposureTime = x.sec, iso = x.iso.roundToInt()) else e }
         val held = holdFocus(700)
         try {
-            val x = if (s.traits.info.hasManualSensor) ExposurePlans.longExposure(scene, exposure, s.traits.info.limits) else null
-            setSpecial { it.copy(exposure = x, ev = 0f, awbLock = true, aeLock = false) }
+            val sharp = sharpPhoto(s, scene, run)
+            setSpecial { if (x != null) it.copy(exposure = x, ev = 0f, awbLock = true, aeLock = false) else it.copy(awbLock = true, aeLock = true) }
+            if (x != null) awaitExposure(x)
             val began = SystemClock.elapsedRealtime()
             val pacer = LongExposurePacer()
             live.onFrame = { gpu, full ->
-                val step = pacer.next((SystemClock.elapsedRealtime() - began) / 1000.0)
-                if (step != LongExposurePacer.Step.SKIP) try {
+                try {
                     uprightCrop(gpu, full(), o, s.params).use { stack.addFrame(gpu, it, level.value.isTripodSteady) }
                     val count = stack.frameCount
                     _capture.update { it.copy(longFrames = count) }
-                    if (step == LongExposurePacer.Step.ADD_AND_PREVIEW) stack.preview(gpu)?.use { p ->
+                    if (pacer.wantsPreview((SystemClock.elapsedRealtime() - began) / 1000.0)) stack.preview(gpu)?.use { p ->
                         val turned = FrameGeometry.toPortraitScreen(o)
                         val bitmap = if (turned == 1) gpu.download(p) else RawDeveloper.applyOrientationShader(gpu, p, turned).use { gpu.download(it) }
                         _fx.update { it.copy(longPreview = bitmap) }
@@ -1252,17 +1279,24 @@ class CameraEngine(
                 }
             }
             val limit = if (seconds > 0) seconds else 60.0
-            while (!run.finish.isCompleted) {
+            // Stopped at once: one frame has to come in all the same
+            while (!run.finish.isCompleted || stack.frameCount == 0) {
                 val t = (SystemClock.elapsedRealtime() - began) / 1000.0
                 _capture.update { it.copy(longElapsedSec = t, progress = if (seconds > 0) min(0.8, 0.8 * t / seconds) else 0.0) }
                 if (t >= limit) break
-                withTimeoutOrNull(60) { run.finish.await() }
+                if (run.finish.isCompleted) {
+                    if (t > 2) break
+                    delay(30)
+                } else {
+                    withTimeoutOrNull(60) { run.finish.await() }
+                }
             }
             live.onFrame = null
             setSpecial(null)
             _capture.update { it.copy(label = "Rendering ${scene.fullTitle}...", progress = 0.80) }
             // Runs on the viewfinder's GL thread, so after its last frame
-            publish(processor.longExposure(GpuContext.preview, stack, s, scene, exif), s)
+            Log.i(TAG, "long exposure ${x?.label ?: "auto"}, ${(SystemClock.elapsedRealtime() - began) / 1000.0} s: ${stack.describe()}")
+            publish(processor.longExposure(GpuContext.preview, stack, s, scene, exif, sharp), s)
         } finally {
             live.onFrame = null
             withContext(NonCancellable) {
@@ -1270,6 +1304,24 @@ class CameraEngine(
                 if (held) releaseFocus()
             }
         }
+    }
+
+    /** The photo that gives still things their detail, taken before the exposure begins. The exposure works without it too. */
+    private suspend fun sharpPhoto(s: Shot, scene: LongExposureMode, run: LongRun): Frame? {
+        if (!LongExposureAccumulator.takesSharpPhoto(scene) || link.plan?.jpeg == null || run.finish.isCompleted) return null
+        return try {
+            link.await(link.shoot(listOf(StillSpec(true, false, StillQuality.BEST, current().copy(flash = false), s.rotation)))[0], SHARP_LIMIT)
+        } catch (e: IOException) {
+            Log.w(TAG, "no sharp photo for the long exposure", e)
+            null
+        }
+    }
+
+    /** Frames already on their way still have the old exposure, and one bright frame would spoil every trail. */
+    private suspend fun awaitExposure(x: Exposure) {
+        withTimeoutOrNull(1_500) { lastResult.first { abs(it.sec - x.sec) <= x.sec * 0.1 && abs(it.iso - x.iso) <= max(2f, x.iso * 0.1f) } }
+            ?: Log.w(TAG, "the camera uses ${lastResult.value.label} instead of ${x.label}")
+        delay((2 * max(34.0, x.sec * 1000)).toLong())
     }
 
     private fun uprightCrop(gpu: Gpu, frame: GpuImage, o: DeviceCaptureOrientation, p: RenderParams): GpuImage {
@@ -1397,6 +1449,10 @@ class CameraEngine(
         const val SHOTS_LIMIT = 3_000L
         const val FIRST_PICTURE = 2_500L
         const val SHOT_LIMIT = 6_000L
+        /** Long enough for four frames of a dark viewfinder. */
+        const val MOTION_MS = 400L
+        /** Wait for the sharp photo before a long exposure. */
+        const val SHARP_LIMIT = 3_000L
         const val FLASH_LIMIT = 1_500L
         const val TORCH_WARM_UP = 400L
         val LOCKED_AF = setOf(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)

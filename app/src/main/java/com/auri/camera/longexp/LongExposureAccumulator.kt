@@ -5,9 +5,11 @@ import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuBuffer
 import com.auri.camera.gpu.GpuImage
+import com.auri.camera.gpu.Uniforms
 import com.auri.camera.model.LongExposureMode
 import com.auri.camera.multiframe.AlignFrame
 import com.auri.camera.multiframe.FrameAligner
+import com.auri.camera.multiframe.GrayImage
 import com.auri.camera.multiframe.MappedImage
 import com.auri.camera.multiframe.SRMatrix
 import com.auri.camera.night.IroDenoiser
@@ -20,11 +22,14 @@ import kotlin.math.min
  * Long exposure from viewfinder frames (`LongExposureAccumulator` in `LunaAiEngine.swift`), summed in linear light.
  *
  * Unlike on iOS the sums live in GPU buffers, split into strips of [STRIP] rows because one buffer may be limited to
- * 128 MB. GPU memory per pixel: 12 bytes for Silky Water, otherwise 20; plus an aligned frame while it is added.
+ * 128 MB. GPU memory per pixel: 12 bytes for the sums, 8 for the brightest instants or the still background, 8 more to join
+ * trails ([joinsTrails]) and 8 to know what moved ([takesSharpPhoto]).
  * All calls must come from the same [Gpu]'s thread.
  */
 class LongExposureAccumulator(
-    private val context: Context, width: Int, height: Int, private val mode: LongExposureMode, iso: Float = 800f
+    private val context: Context, width: Int, height: Int, private val mode: LongExposureMode, iso: Float = 800f,
+    /** Brightens the result, for frames taken darker to keep highlights. */
+    private val gain: Float = 1f
 ) : AutoCloseable {
     val width = max(64, width)
     val height = max(64, height)
@@ -35,11 +40,17 @@ class LongExposureAccumulator(
     private val isCrowd = mode == LongExposureMode.MOVING_CROWD
     private val hasPeaks = !isCrowd && mode != LongExposureMode.SILKY_WATER
 
-    private class Strip(val y0: Int, val rows: Int, val sum: GpuBuffer, val extra: GpuBuffer?, val blocks: GpuBuffer?) {
-        val buffers get() = listOfNotNull(sum, extra, blocks)
+    /** Pairs of numbers kept for the brightest instants of a pixel. */
+    private val peakPairs = if (!hasPeaks) 0 else if (joinsTrails(mode)) 2 else 1
+    private val watchesMotion = takesSharpPhoto(mode)
 
-        /** For shaders that declare all three: a binding they do not use must still hold a buffer. */
-        val bindings get() = listOf(sum, extra ?: sum, blocks ?: sum)
+    private class Strip(
+        val y0: Int, val rows: Int, val sum: GpuBuffer, val extra: GpuBuffer?, val blocks: GpuBuffer?, val motion: GpuBuffer?
+    ) {
+        val buffers get() = listOfNotNull(sum, extra, blocks, motion)
+
+        /** For shaders that declare all: a binding they do not use must still hold a buffer. */
+        val bindings get() = listOf(sum, extra ?: sum, blocks ?: sum, motion ?: sum)
     }
 
     private var strips: List<Strip> = emptyList()
@@ -51,6 +62,13 @@ class LongExposureAccumulator(
     private var lastRegistration = -1
 
     private val fit = FrameFit()
+    private var tracker: FrameTracker? = null
+
+    private var noise = StreamNoise.USUAL
+    private var noisePatches: FloatArray? = null
+
+    /** Frames whose movement had to be searched for the slow way, for the log. */
+    private var searched = 0
 
     var frameCount = 0
         private set
@@ -59,7 +77,8 @@ class LongExposureAccumulator(
     fun addFrame(gpu: Gpu, frame: GpuImage, isTripod: Boolean): Boolean {
         if (frameCount >= MAX_FRAMES || frame.width <= 16 || frame.height <= 16) return false
         if (strips.isEmpty()) strips = allocate(gpu)
-        val map = if (isTripod) SRMatrix.IDENTITY else align(gpu, frame) ?: return false
+        val map = align(gpu, frame, isTripod) ?: return false
+        if (frameCount < 2) measureNoise(gpu, frame)
         val toFrame = map * FrameAligner.fit(frame.width, frame.height, width, height)
         for (s in strips) {
             gpu.dispatch(if (isCrowd) "le_crowd.comp" else "le_add.comp", emptyList(), listOf(frame) + s.bindings, groups(width), groups(s.rows)) {
@@ -67,12 +86,14 @@ class LongExposureAccumulator(
                 ivec2("uSize", width, s.rows)
                 int("uY0", s.y0)
                 bool("uFirst", frameCount == 0)
+                float("uFrames", frameCount.toFloat())
                 if (isCrowd) {
                     int("uBlock", block)
                     int("uColumns", columns)
                     float("uThreshold", max(12f, config.motionThreshold * 255))
                 } else {
-                    bool("uPeaks", hasPeaks)
+                    int("uPeaks", peakPairs)
+                    bool("uMotion", watchesMotion)
                 }
             }
             gpu.barrier()
@@ -96,11 +117,11 @@ class LongExposureAccumulator(
                 val rows = min(STRIP, height - y0)
                 val n = width * rows
                 val sum = gpu.buffer(n * 12)
-                val extra = if (mode != LongExposureMode.SILKY_WATER) gpu.buffer(n * 8) else null
+                val extra = if (isCrowd) gpu.buffer(n * 8) else if (hasPeaks) gpu.buffer(n * 8 * peakPairs) else null
                 val blocks = if (isCrowd) (columns * ((rows + block - 1) / block) * BLOCK_BYTES).let {
                     gpu.buffer(it, ByteBuffer.allocateDirect(it))
                 } else null
-                made.add(Strip(y0, rows, sum, extra, blocks))
+                made.add(Strip(y0, rows, sum, extra, blocks, if (watchesMotion) gpu.buffer(n * 8) else null))
             }
             return made
         } catch (e: Throwable) {
@@ -113,7 +134,29 @@ class LongExposureAccumulator(
      * Place in [frame] of each pixel of the first frame. Where none can be found the last good one is tried, and `null`
      * means that the frame does not fit; iOS adds it unmoved, which doubles every edge.
      */
-    private fun align(gpu: Gpu, frame: GpuImage): SRMatrix? {
+    private fun align(gpu: Gpu, frame: GpuImage, isTripod: Boolean): SRMatrix? {
+        val quick = trackingFactor(frame)
+        if (frameCount == 0) tracker = FrameTracker(gray(gpu, frame, quick))
+        else if (isTripod) return SRMatrix.IDENTITY
+        // The second frame goes the slow way once, to learn how well frames of this scene fit
+        if (frameCount > 1) {
+            val up = SRMatrix.pixelScale(quick.toDouble())
+            val down = SRMatrix.pixelScale(1.0 / quick)
+            tracker?.find(gray(gpu, frame, quick), down * shift * up)?.let { found ->
+                shift = up * found * down
+                return shift
+            }
+        }
+        return search(gpu, frame)
+    }
+
+    private fun measureNoise(gpu: Gpu, frame: GpuImage) {
+        val now = StreamNoise.patches(gpu, frame) ?: return
+        noise = noisePatches?.let { StreamNoise.measure(it, now) } ?: StreamNoise.USUAL
+        noisePatches = if (noisePatches == null) now else null
+    }
+
+    private fun search(gpu: Gpu, frame: GpuImage): SRMatrix? {
         val factor = max(1, ceil(max(frame.width, frame.height) / ALIGN_EDGE).toInt())
         val small = CiOps.reduceBlocks(gpu, frame, factor, pad = 0)
         val first = referenceFrame
@@ -122,6 +165,10 @@ class LongExposureAccumulator(
             referenceFrame = AlignFrame(small, rollOff = false)
             return SRMatrix.IDENTITY
         }
+        searched++
+        val up = SRMatrix.pixelScale(factor.toDouble())
+        val down = SRMatrix.pixelScale(1.0 / factor)
+        val last = down * shift * up
         small.use {
             if (small.width != first.width || small.height != first.height) return null
             val moving = AlignFrame(small, rollOff = false)
@@ -134,15 +181,56 @@ class LongExposureAccumulator(
                 )?.anchorToMoving?.also { lastRegistration = frameCount }
             } else {
                 // Keep the last shift while it still fits
-                if (sinceLast < 4 && error(shift) < 5f) shift
+                if (sinceLast < 4 && error(last) < 5f) last
                 else FrameAligner.translation(gpu, first, moving, maxShiftFraction = 0.04)?.also { lastRegistration = frameCount }
             }
-            val map = found ?: shift
+            val map = found ?: last
             if (!fit.accepts(FrameAligner.score(gpu, first, moving, map, evalEdge = 320))) return null
-            shift = map
-            return SRMatrix.pixelScale(factor.toDouble()) * map * SRMatrix.pixelScale(1.0 / factor)
+            shift = up * map * down
+            return shift
         }
     }
+
+    /** Pixel of the exposure -> pixel of [photo], a picture of the same view in any size, or `null` when it does not fit. */
+    fun place(gpu: Gpu, photo: GpuImage): SRMatrix? {
+        val first = referenceFrame ?: return null
+        val patches = tracker ?: return null
+        // In the size of the frames' small copies, first roughly and then by the patches, which also tell whether it is true
+        val rough = CiOps.lanczosScale(gpu, photo, outputWidth = first.width, outputHeight = first.height).use {
+            val ev = FrameAligner.exposureMatchEv(gpu, first.image, it)
+            FrameAligner.guess(gpu, first, AlignFrame(it, ev, rollOff = false), maxCornerShiftFraction = 0.06)
+        }
+        val w = patches.width
+        val h = patches.height
+        val toFirst = FrameAligner.fit(first.width, first.height, w, h)
+        val seen = CiOps.lanczosScale(gpu, photo, outputWidth = w, outputHeight = h).use { gray(gpu, it, 1) }
+        val found = patches.find(patches.asBrightAs(seen), toFirst.inverse!! * rough * toFirst) ?: return null
+        return FrameAligner.fit(photo.width, photo.height, w, h) * found * FrameAligner.fit(w, h, width, height)
+    }
+
+    /** What stood still, at half size; `null` where [takesSharpPhoto] is `false`, or too few frames can tell. */
+    fun steady(gpu: Gpu): GpuImage? {
+        if (!watchesMotion || frameCount < 4) return null
+        val out = gpu.image((width + 1) / 2, (height + 1) / 2)
+        for (s in strips) {
+            gpu.dispatch("le_steady.comp", listOf(out), listOf(s.motion!!)) {
+                ivec2("uSize", width, s.rows)
+                int("uY0", s.y0)
+                float("uFrames", frameCount.toFloat())
+                noise()
+            }
+            gpu.barrier()
+        }
+        return out
+    }
+
+    private fun Uniforms.noise() {
+        val k = noise.knots
+        vec4("uNoise0", k[0], k[1], k[2], k[3])
+        vec4("uNoise1", k[4], k[5], k[6], k[7])
+    }
+
+    fun describe() = "$frameCount frames, $searched searched, noise ${noise.knots.joinToString { "%.4f".format(it) }}"
 
     /** The exposure so far, sampled down to about [maxEdge]; the caller closes it. */
     fun preview(gpu: Gpu, maxEdge: Int = 720): GpuImage? {
@@ -191,12 +279,17 @@ class LongExposureAccumulator(
             int("uColumns", columns)
             float("uGainR", 1 + (config.gainR / mean - 1) * 0.12f)
             float("uGainB", 1 + (config.gainB / mean - 1) * 0.12f)
+            float("uGain", gain)
+            int("uPeaks", max(1, peakPairs))
+            noise()
         }
         gpu.barrier()
     }
 
     private fun releaseReference() {
         referenceFrame = null
+        tracker = null
+        noisePatches = null
         reference?.close()
         reference = null
     }
@@ -208,11 +301,33 @@ class LongExposureAccumulator(
     }
 
     companion object {
-        const val MAX_FRAMES = 600
+        /** A minute of 30 frames a second. */
+        const val MAX_FRAMES = 2000
         private const val ALIGN_EDGE = 1024.0
         /** A multiple of the block sizes, so that no block straddles strips. */
         private const val STRIP = 512
         private const val BLOCK_BYTES = 24
+
+        /** Brightness 0..1 of a copy small enough for [FrameTracker]. */
+        fun gray(gpu: Gpu, frame: GpuImage) = gray(gpu, frame, trackingFactor(frame))
+
+        private fun trackingFactor(frame: GpuImage) = ceil(max(frame.width, frame.height) / FrameTracker.EDGE).toInt().coerceAtLeast(1)
+
+        private fun gray(gpu: Gpu, frame: GpuImage, factor: Int): GrayImage = CiOps.reduceBlocks(gpu, frame, factor, pad = 0).use { small ->
+            val v = gpu.downloadFloats(small)
+            GrayImage(small.width, small.height, FloatArray(small.width * small.height) { 0.299f * v[it * 4] + 0.587f * v[it * 4 + 1] + 0.114f * v[it * 4 + 2] })
+        }
+
+        /** Modes whose lights move so fast that a trail would be cut where one frame ends and the next begins. */
+        private fun joinsTrails(mode: LongExposureMode) = mode == LongExposureMode.NEON_TRAILS || mode == LongExposureMode.LIGHT_PAINTING
+
+        /** Modes for scenes with still things worth a sharp photo ([SharpLayer]). */
+        fun takesSharpPhoto(mode: LongExposureMode) =
+            mode == LongExposureMode.NEON_TRAILS || mode == LongExposureMode.SILKY_WATER || mode == LongExposureMode.MOVING_CROWD
+
+        /** Long side of the frames to ask the camera for. Light Painting gets fewer pixels, so that no moment is missed. */
+        fun frameEdge(context: Context, mode: LongExposureMode) =
+            config(context, mode).let { max(it.maxWidth, it.maxHeight) }.let { if (mode == LongExposureMode.LIGHT_PAINTING) min(it, 3008) else it }
 
         @Volatile
         private var cached: Map<Int, AmbilightConfig>? = null

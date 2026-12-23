@@ -1,0 +1,89 @@
+#version 310 es
+// Lays the fine detail of a sharp photo over what stood still in a long exposure. Brightness, colour and everything that
+// moved stay those of the exposure, so the photo may be lighter or have other colours.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uExposure;    // sRGB
+layout(binding = 1) uniform highp sampler2D uExposureLow; // the same, blurred, linear
+layout(binding = 2) uniform highp sampler2D uPhoto;       // sRGB, in its own size
+layout(binding = 3) uniform highp sampler2D uPhotoLow;    // in place and size of uExposureLow, linear; a = inside
+layout(binding = 4) uniform highp sampler2D uSteady;      // half size
+layout(binding = 5) uniform highp sampler2D uExposureWide; // very blurred copies
+layout(binding = 6) uniform highp sampler2D uPhotoWide;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uMap;     // exposure pixel -> photo pixel
+uniform vec2 uFull;    // size of the whole output
+uniform int uOutY0;
+
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 decode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+vec3 encode(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, 12.92 * c, lessThanEqual(c, vec3(0.0031308)));
+}
+
+vec4 cubic(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    return vec4(-0.5 * f3 + f2 - 0.5 * f, 1.5 * f3 - 2.5 * f2 + 1.0, -1.5 * f3 + 2.0 * f2 + 0.5 * f, 0.5 * f3 - 0.5 * f2);
+}
+
+float photo(vec2 q) {
+    ivec2 size = textureSize(uPhoto, 0);
+    ivec2 i = ivec2(floor(q));
+    vec4 wx = cubic(q.x - float(i.x));
+    vec4 wy = cubic(q.y - float(i.y));
+    float sum = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            ivec2 p = clamp(i + ivec2(x - 1, y - 1), ivec2(0), size - 1);
+            sum += wx[x] * wy[y] * dot(decode(texelFetch(uPhoto, p, 0).rgb), LUMA);
+        }
+    }
+    return max(0.0, sum);
+}
+
+float steady(vec2 uv) {
+    vec2 d = 1.5 / vec2(textureSize(uSteady, 0));
+    float s = textureLod(uSteady, uv, 0.0).r;
+    s = min(s, textureLod(uSteady, uv + vec2(d.x, 0.0), 0.0).r);
+    s = min(s, textureLod(uSteady, uv - vec2(d.x, 0.0), 0.0).r);
+    s = min(s, textureLod(uSteady, uv + vec2(0.0, d.y), 0.0).r);
+    return min(s, textureLod(uSteady, uv - vec2(0.0, d.y), 0.0).r);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec2 uv = (vec2(gid) + vec2(0.5, float(uOutY0) + 0.5)) / uFull;
+    vec3 plain = decode(textureLod(uExposure, uv, 0.0).rgb);
+    vec3 h = uMap * vec3(uv * vec2(textureSize(uExposure, 0)) - 0.5, 1.0);
+    vec4 photoLow = textureLod(uPhotoLow, uv, 0.0);
+    float w = steady(uv) * smoothstep(0.98, 1.0, photoLow.a);
+    vec3 c = plain;
+    if (w > 0.0) {
+        vec3 low = textureLod(uExposureLow, uv, 0.0).rgb;
+        const float E = 0.002;
+        float here = log((dot(low, LUMA) + E) / (dot(photoLow.rgb, LUMA) + E));
+        float around = log((dot(textureLod(uExposureWide, uv, 0.0).rgb, LUMA) + E) / (dot(textureLod(uPhotoWide, uv, 0.0).rgb, LUMA) + E));
+        // Something that stands in only one of the two pictures
+        w *= 1.0 - smoothstep(0.6, 1.1, abs(here - around));
+        float detail = clamp((photo(h.xy / h.z) + E) / (dot(photoLow.rgb, LUMA) + E), 0.3, 3.0);
+        c = mix(plain, low * detail, w);
+    }
+    imageStore(uOut, gid, vec4(encode(c), 1.0));
+}

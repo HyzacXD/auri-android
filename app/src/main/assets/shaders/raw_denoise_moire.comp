@@ -33,6 +33,21 @@ uniform float uShadowNr;     // Least luma blend where noise is large against th
 uniform vec3 uNoiseS;     // Propagated (sY, sCo, sCg)
 uniform vec3 uNoiseO;     // Propagated (oY, oCo, oCg)
 uniform float uInvSqrtN;  // 1.0 / sqrt(mergedFrames)
+layout(binding = 2) uniform highp sampler2D uCounts;  // frames that count at each 2x2 quad
+uniform int uHasCounts;
+
+// Where something moved the merge kept fewer frames, so there is more noise left than elsewhere
+float leftNoise(ivec2 p) {
+    if (uHasCounts == 0) {
+        return uInvSqrtN;
+    }
+    ivec2 last = textureSize(uCounts, 0) - 1;
+    ivec2 q = p >> 1;
+    float n = texelFetch(uCounts, clamp(q, ivec2(0), last), 0).r * 2.0;
+    n += texelFetch(uCounts, clamp(q + ivec2(2, 0), ivec2(0), last), 0).r + texelFetch(uCounts, clamp(q - ivec2(2, 0), ivec2(0), last), 0).r;
+    n += texelFetch(uCounts, clamp(q + ivec2(0, 2), ivec2(0), last), 0).r + texelFetch(uCounts, clamp(q - ivec2(0, 2), ivec2(0), last), 0).r;
+    return max(uInvSqrtN, 1.0 / sqrt(max(1.0, n / 6.0)));
+}
 
 vec3 rgbToYCoCg(vec3 c) {
     float co = 0.5 * (c.r - c.b);
@@ -119,9 +134,10 @@ void main() {
     // 2. Propagated YCoCg noise standard deviations (including WB, post-merge gain, CCM, local LSC)
     float lscMul = lscGainAt(gid.x, gid.y + uStripYOffset);
     float yPos = max(yGuide, 0.0);
-    float sigY  = sqrt(max(uNoiseS.x * lscMul * yPos + uNoiseO.x * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
-    float sigCo = sqrt(max(uNoiseS.y * lscMul * yPos + uNoiseO.y * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
-    float sigCg = sqrt(max(uNoiseS.z * lscMul * yPos + uNoiseO.z * lscMul * lscMul, 1.0e-10)) * uInvSqrtN;
+    float left = leftNoise(gid);
+    float sigY  = sqrt(max(uNoiseS.x * lscMul * yPos + uNoiseO.x * lscMul * lscMul, 1.0e-10)) * left;
+    float sigCo = sqrt(max(uNoiseS.y * lscMul * yPos + uNoiseO.y * lscMul * lscMul, 1.0e-10)) * left;
+    float sigCg = sqrt(max(uNoiseS.z * lscMul * yPos + uNoiseO.z * lscMul * lscMul, 1.0e-10)) * left;
 
     // Optional Nyquist moire gate (runs on step == 1)
     float moireGate = 0.0;

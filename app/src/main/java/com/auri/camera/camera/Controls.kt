@@ -36,7 +36,9 @@ data class Controls(
     /** Fires the flash; the viewfinder with this setting meters for it. */
     val flash: Boolean = false,
     /** Photos without the vendor's heavy HDR processing (Authentic Lighting). Its colours and contrast stay. */
-    val hdrOff: Boolean = false
+    val hdrOff: Boolean = false,
+    /** Lets the phone answer with a picture from the moment of the press, which it may have already. */
+    val zeroLag: Boolean = false
 ) {
     fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
         b[CaptureRequest.CONTROL_MODE] = CameraMetadata.CONTROL_MODE_AUTO
@@ -164,7 +166,7 @@ class StillSpec(
     }
 
     private fun applyProcessing(b: CaptureRequest.Builder, t: CameraTraits, merge: Boolean, best: Boolean) {
-        if (t.supports(CaptureRequest.CONTROL_ENABLE_ZSL)) b[CaptureRequest.CONTROL_ENABLE_ZSL] = quality == StillQuality.FAST && controls.exposure == null
+        if (t.supports(CaptureRequest.CONTROL_ENABLE_ZSL)) b[CaptureRequest.CONTROL_ENABLE_ZSL] = (quality == StillQuality.FAST || controls.zeroLag) && controls.exposure == null
         val noise = if (best) CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY else if (merge) CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL else CameraMetadata.NOISE_REDUCTION_MODE_FAST
         listOf(noise, CameraMetadata.NOISE_REDUCTION_MODE_FAST).firstOrNull { it in t.noiseModes }?.let { b[CaptureRequest.NOISE_REDUCTION_MODE] = it }
         val edge = if (best) CameraMetadata.EDGE_MODE_HIGH_QUALITY else if (merge) CameraMetadata.EDGE_MODE_OFF else CameraMetadata.EDGE_MODE_FAST

@@ -46,23 +46,17 @@ data class AmbilightConfig(
     }
 }
 
-/** Decides which viewfinder frames an exposure uses: ten a second, and a new preview about three times a second. */
+/** Every frame of the viewfinder is used, so that no moment is missing; a new preview comes about three times a second. */
 class LongExposurePacer {
-    private var lastFrame = Double.NEGATIVE_INFINITY
     private var lastPreview = Double.NEGATIVE_INFINITY
 
-    enum class Step { SKIP, ADD, ADD_AND_PREVIEW }
-
-    fun next(seconds: Double): Step {
-        if (seconds - lastFrame < FRAME_INTERVAL) return Step.SKIP
-        lastFrame = seconds
-        if (seconds - lastPreview < PREVIEW_INTERVAL) return Step.ADD
+    fun wantsPreview(seconds: Double): Boolean {
+        if (seconds - lastPreview < PREVIEW_INTERVAL) return false
         lastPreview = seconds
-        return Step.ADD_AND_PREVIEW
+        return true
     }
 
-    companion object {
-        const val FRAME_INTERVAL = 0.10
+    private companion object {
         const val PREVIEW_INTERVAL = 0.30
     }
 }

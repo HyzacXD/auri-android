@@ -356,6 +356,7 @@ object RawDeveloper {
                 fullH = refFrame.activeHeight,
                 stripYOffset = 0,
                 mergedCount = merged.mergedFrames,
+                counts = merged.counts,
                 color = activeColor,
                 postMergeGain = postMergeGain,
                 lscTex = lscTex,
@@ -456,6 +457,7 @@ object RawDeveloper {
                         fullH = fullH,
                         stripYOffset = padTop,
                         mergedCount = merged.mergedFrames,
+                        counts = merged.counts,
                         color = resolvedColor,
                         postMergeGain = postMergeGain,
                         lscTex = lscTex,
@@ -533,6 +535,7 @@ object RawDeveloper {
         fullH: Int,
         stripYOffset: Int,
         mergedCount: Int,
+        counts: GpuImage?,
         color: RawColorScience.ResolvedColor,
         postMergeGain: Float,
         lscTex: GpuImage,
@@ -544,7 +547,7 @@ object RawDeveloper {
         val camRgb = demosaicStrip(gpu, bayerR32f, refFrame, fullW, fullH, stripYOffset, invSqrtN, color, lscTex, styleParams.despeckleAmount)
         val t1 = System.nanoTime()
         val (image, times) = developCameraRgb(
-            gpu, camRgb, refFrame, fullW, fullH, stripYOffset, invSqrtN, color, postMergeGain, lscTex, styleParams, ltmPreGain
+            gpu, camRgb, refFrame, fullW, fullH, stripYOffset, invSqrtN, color, postMergeGain, lscTex, styleParams, ltmPreGain, counts = counts
         )
         return image to Triple((t1 - t0) / 1e6 + times.first, times.second, times.third)
     }
@@ -628,7 +631,9 @@ object RawDeveloper {
     internal fun developCameraRgb(
         gpu: Gpu, camRgb: GpuImage, refFrame: RawFrame, fullW: Int, fullH: Int, stripYOffset: Int, invSqrtN: Float,
         color: RawColorScience.ResolvedColor, postMergeGain: Float, lscTex: GpuImage, styleParams: RawStyleParams, ltmPreGain: Float,
-        enlarged: Boolean = false
+        enlarged: Boolean = false,
+        /** [RawHdrMerger.MergeResult.counts] of the same rows. */
+        counts: GpuImage? = null
     ): Pair<GpuImage, Triple<Double, Double, Double>> {
         val w = camRgb.width
         val h = camRgb.height
@@ -693,7 +698,8 @@ object RawDeveloper {
                 styleParams = styleParams,
                 propNoise = propNoise,
                 invSqrtN = invSqrtN,
-                enlarged = enlarged
+                enlarged = enlarged,
+                counts = counts
             )
         } else {
             linSrgb
@@ -780,7 +786,8 @@ object RawDeveloper {
         styleParams: RawStyleParams,
         propNoise: RawColorScience.PropagatedYCoCgNoise,
         invSqrtN: Float,
-        enlarged: Boolean
+        enlarged: Boolean,
+        counts: GpuImage?
     ): GpuImage {
         val cNr = styleParams.colorNoiseReductionAmount
         val steps: IntArray
@@ -810,8 +817,9 @@ object RawDeveloper {
                     gpu.dispatch(
                         shader = "raw_denoise_moire.comp",
                         out = listOf(out),
-                        inputs = listOf(cur, lscTex)
+                        inputs = listOf(cur, lscTex, counts ?: lscTex)
                     ) {
+                        bool("uHasCounts", counts != null)
                         ivec2("uSize", cur.width, cur.height)
                         ivec2("uFullSize", fullW, fullH)
                         int("uStripYOffset", stripYOffset)

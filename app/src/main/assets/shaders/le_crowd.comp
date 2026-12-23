@@ -22,6 +22,8 @@ layout(std430, binding = 2) buffer Blocks { Block blocks[]; };
 uniform int uBlock;
 uniform int uColumns;
 uniform float uThreshold;
+layout(std430, binding = 3) buffer Motion { vec2 motion[]; };
+uniform float uFrames;  // added so far
 
 uniform mat3 uMap;     // full photo pixel -> frame pixel
 uniform ivec2 uSize;   // size of this strip
@@ -32,14 +34,14 @@ vec3 texel(ivec2 p) {
     return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
 }
 
-// Frame colour rounded to 8 bits; beyond the frame its border repeats
+// Beyond the frame its border repeats
 vec3 frame(ivec2 gid) {
     vec3 h = uMap * vec3(float(gid.x), float(gid.y + uY0), 1.0);
     vec2 q = clamp(h.xy / h.z, vec2(-2.0), vec2(textureSize(uSrc, 0) + ivec2(1)));
     ivec2 i = ivec2(floor(q));
     vec2 f = q - vec2(i);
     vec3 c = mix(mix(texel(i), texel(i + ivec2(1, 0)), f.x), mix(texel(i + ivec2(0, 1)), texel(i + ivec2(1, 1)), f.x), f.y);
-    return floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+    return clamp(c, 0.0, 1.0);
 }
 
 vec3 decode(vec3 c) {
@@ -47,6 +49,19 @@ vec3 decode(vec3 c) {
 }
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+// How much each pixel changes (Welford, on roots of light, whose noise is much the same everywhere)
+void watch(int i, float light, float before) {
+    float v = sqrt(max(0.0, light));
+    if (uFirst != 0) {
+        motion[i] = vec2(v, 0.0);
+        return;
+    }
+    vec2 m = motion[i];
+    float d = v - m.x;
+    m.x += d / (before + 1.0);
+    motion[i] = vec2(m.x, m.y + d * (v - m.x));
+}
 
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
@@ -58,6 +73,7 @@ void main() {
     vec3 s = frame(gid);
     vec3 c = decode(s);
     float luma = dot(s, vec3(0.299, 0.587, 0.114)) * 255.0;
+    watch(i, dot(c, LUMA), uFrames);
     if (uFirst != 0) {
         sums[i * 3] = c.r;
         sums[i * 3 + 1] = c.g;
@@ -86,8 +102,8 @@ void main() {
     atomicAdd(blocks[b].still, 1u);
     float u = diff / limit;
     // Forgets slowly, so that the background may follow a changing sky
-    if (old.a > 16.0) {
-        old *= 0.94;
+    if (old.a > 48.0) {
+        old *= 0.98;
     }
     old += vec4(c, 1.0) * max(0.0, 1.0 - u * u);
     still[i] = uvec2(packHalf2x16(old.rg), packHalf2x16(old.ba));

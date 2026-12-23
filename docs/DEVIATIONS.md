@@ -48,7 +48,14 @@ Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide
 - RAW HDR+ and Ultra Pixel measure the noise on the burst and use the phone's numbers only when that fails, with a reserve of a half; iOS believes the phone. The limits for each pixel follow the light around it in both frames, which keeps shadows from getting darker. Development after the merge still uses the phone's numbers.
 - A long exposure leaves out frames that cannot be lined up; iOS adds them unmoved.
 - RAW HDR+ takes at least three darker frames when highlights burn out, also in full sun.
-- Long Exposure sums live in GPU buffers instead of memory (12 or 20 bytes per pixel). Alignment works on copies of at most 1024 px.
+- Long Exposure sums live in GPU buffers instead of memory (12 to 36 bytes per pixel).
+- Long Exposure uses every viewfinder frame; iOS takes ten a second. The hand is followed by up to 80 patches, with rotation, and patches on moving things are outvoted; the search on copies of 1024 px is only the fallback.
+- Its exposure works like shutter priority: the scene sets the slowest shutter, the lowest ISO comes first, and only then a faster shutter. Fixed values from the Pro dials win. iOS has fixed shutter or ISO values per scene and ignores the dials.
+- Neon Trails and Light Painting join a light that is split between two frames, and nothing counts as a trail that measured noise could explain. Near-white light counts up to three times in the mean.
+- Neon Trails, Silky Water and Moving Crowd take a normal photo first. Its fine detail is laid over what stood still, so the result has the photo's size.
+- Night watches the viewfinder for 0.4 s: a calm hand gets up to 1/3 s, a tripod up to 1 s, moving people as little as 1/40 s. iOS goes by zoom and light only.
+- After a RAW merge the noise reduction knows how many frames count at each spot, so moved things are not left noisier.
+- "Zero Shutter Lag" (Settings, Advanced, off) lets the phone answer with a picture from the moment of the press.
 - Beyond an aligned frame's border its edge pixels repeat in all modes; iOS adds black there for Star Trails and Starry Sky.
 - The classic denoiser runs in strips of 1024 rows; its 256x256 probe samples plainly where Core Graphics filters in an undocumented way.
 - As on iOS the classic denoiser smooths detail of 2-3 px inside lamps.

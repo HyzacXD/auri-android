@@ -31,8 +31,20 @@ uniform int uBlock;
 uniform int uColumns;
 uniform float uGainR;
 uniform float uGainB;
+uniform float uGain;       // makes up for a darker exposure
+uniform int uPeaks;        // pairs per pixel in extra
+uniform vec4 uNoise0;      // deviation of linear light at the brightness (i / 7)^2
+uniform vec4 uNoise1;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+float noise(float light) {
+    float k = sqrt(clamp(light, 0.0, 1.0)) * 7.0;
+    int i = min(int(k), 6);
+    float a = i < 4 ? uNoise0[i] : uNoise1[i - 4];
+    float b = i < 3 ? uNoise0[i + 1] : uNoise1[i - 3];
+    return mix(a, b, k - float(i));
+}
 
 vec3 encode(vec3 c) {
     c = clamp(c, 0.0, 1.0);
@@ -51,6 +63,9 @@ void main() {
     }
     int i = p.y * uSize.x + p.x;
     vec3 c = vec3(sums[i * 3], sums[i * 3 + 1], sums[i * 3 + 2]) / uFrames;
+    if (uMode != 4) {
+        c /= 1.0 + 2.0 / 3.0 * c;  // undoes lift() of le_add.comp
+    }
     if (uMode == 4) {
         if (uFrames > 1.0) {
             Block b = blocks[p.y / uBlock * uColumns + p.x / uBlock];
@@ -59,22 +74,27 @@ void main() {
             c = mix(still.rgb / max(still.a, 1e-4), c, smoothstep(0.04, 0.22, moving));
         }
     } else if (uMode != 1) {
-        vec3 peak = vec3(unpackHalf2x16(extra[i].x), unpackHalf2x16(extra[i].y).x);
+        vec3 peak = vec3(unpackHalf2x16(extra[i * uPeaks].x), unpackHalf2x16(extra[i * uPeaks].y).x);
         float peakL = dot(peak, LUMA);
         float over = peakL - dot(c, LUMA);
+        // The brightest of many frames is also the one with the brightest noise
+        float n = noise(dot(c, LUMA));
         float w;
         if (uMode == 0) {
-            w = smoothstep(0.05, 0.22, over);
+            w = smoothstep(max(0.015, 5.5 * n), max(0.08, 12.0 * n), over);
         } else if (uMode == 2) {
-            w = smoothstep(0.03, 0.08, over);
+            w = smoothstep(max(0.015, 5.5 * n), max(0.06, 12.0 * n), over);
         } else if (uMode == 3) {
             w = max(smoothstep(0.015, 0.09, over), smoothstep(0.04, 0.28, peakL) * smoothstep(0.01, 0.05, over));
         } else {
             w = smoothstep(0.06, 0.22, over) * 0.45;
         }
+        if (uMode == 3 || uMode == 5) {
+            w *= smoothstep(3.0 * n, 6.0 * n, over);
+        }
         c = mix(c, peak, w);
     }
-    c *= vec3(uGainR, 1.0, uGainB);
+    c *= vec3(uGainR, 1.0, uGainB) * uGain;
     // Overlapping trails roll off instead of clipping
     float y = dot(c, LUMA);
     if (y > 0.86) {

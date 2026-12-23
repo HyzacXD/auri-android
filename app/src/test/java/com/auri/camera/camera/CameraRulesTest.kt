@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.min
 
 class CameraRulesTest {
     private fun cam(id: String, focal: Int, front: Boolean = false, listed: Boolean = false, members: Set<String> = emptySet(), zoom: ClosedFloatingPointRange<Float> = 1f..10f, maxIso: Float = 6400f) =
@@ -143,6 +144,17 @@ class CameraRulesTest {
         assertEquals(0.04, ExposurePlans.night(dark, limits, false, 5.0, SceneTier.DARK, true)!!.sec, 1e-9)
         assertEquals(3200f, ExposurePlans.night(dark, limits, false, 5.0, SceneTier.DARK, true)!!.iso, 0f)
         assertEquals("no stabiliser", 0.05, ExposurePlans.night(dark, limits, false, 1.0, SceneTier.DARK, false)!!.sec, 1e-9)
+        fun sec(hand: Double, subject: Double = 0.0, tripod: Boolean = false, zoom: Double = 1.0, ois: Boolean = true) =
+            ExposurePlans.night(dark, limits, tripod, zoom, SceneTier.DARK, ois, SceneMotion(hand, subject))!!.sec
+        assertEquals("calm hand", 1.0 / 3, sec(3.0), 1e-9)
+        assertEquals("usual hand", 0.1, sec(20.0), 1e-9)
+        assertEquals("shaky hand", 0.05, sec(90.0), 1e-9)
+        assertEquals("calm hand, long lens", 0.2, sec(10.0, zoom = 5.0), 1e-9)
+        assertEquals("no stabiliser", 0.1, sec(3.0, ois = false), 1e-9)
+        assertEquals("tripod", min(1.0, limits.maxSec), sec(0.5, tripod = true), 1e-9)
+        assertEquals("a child", 1.0 / 40, sec(3.0, subject = 900.0), 1e-9)
+        assertEquals("someone who talks", 0.1, sec(3.0, subject = 40.0, tripod = true), 1e-9)
+        assertEquals("frames of a second each", 5, ExposurePlans.nightFrames(true, 5, true, 1.0))
         assertEquals(listOf(6, 10, 14, 7), listOf(3 to false, 5 to false, 8 to false, 5 to true).map { ExposurePlans.nightFrames(true, it.first, it.second) })
         assertEquals(0.025, ExposurePlans.nightHighlight(hand, limits, 1.0).sec, 1e-9)
         assertEquals(1 / 60.0, ExposurePlans.nightHighlight(tripod, limits, 5.0).sec, 1e-9)
@@ -152,16 +164,32 @@ class CameraRulesTest {
 
     @Test
     fun longExposures() {
-        val live = Exposure(0.01, 400f)
-        assertNull(ExposurePlans.longExposure(LongExposureMode.SILKY_WATER, live, limits))
-        val neon = ExposurePlans.longExposure(LongExposureMode.NEON_TRAILS, Exposure(0.05, 800f), limits)!!
-        assertEquals(0.05, neon.sec, 1e-9)
-        assertEquals(282.9f, neon.iso, 0.5f)
-        assertEquals(Exposure(0.333, 72f), ExposurePlans.longExposure(LongExposureMode.LIGHT_PAINTING, live, limits))
-        assertEquals(0.005, ExposurePlans.longExposure(LongExposureMode.STAR_TRAILS, live, limits)!!.sec, 1e-9)
-        val sun = ExposurePlans.longExposure(LongExposureMode.MOVING_CROWD, Exposure(0.0002, 100f), limits)!!
-        assertEquals(1e-4, sun.sec, 1e-12)
-        assertEquals(200f, sun.iso, 0.1f)
+        fun plan(m: LongExposureMode, live: Exposure, steady: Boolean = false, burnt: Float = 0f) = ExposurePlans.longExposure(m, live, limits, steady, burnt)
+        val room = Exposure(0.01, 400f)
+        // The lowest ISO first, and then only as slow as the scene allows
+        assertEquals(72f, plan(LongExposureMode.SILKY_WATER, room).exposure.iso)
+        assertEquals(4.0 / 72, plan(LongExposureMode.SILKY_WATER, room).exposure.sec, 1e-6)
+        val street = plan(LongExposureMode.NEON_TRAILS, Exposure(0.05, 800f)).exposure
+        assertEquals(0.05, street.sec, 1e-9)
+        assertEquals(282.9f, street.iso, 0.5f)
+        // Handheld no slower than on a tripod
+        val dusk = Exposure(0.05, 800f)
+        assertEquals(1.0 / 15, plan(LongExposureMode.SILKY_WATER, dusk).exposure.sec, 1e-9)
+        assertEquals(0.25, plan(LongExposureMode.SILKY_WATER, dusk, steady = true).exposure.sec, 1e-9)
+        // The light stays the same in every mode that can keep it
+        for (m in listOf(LongExposureMode.SILKY_WATER, LongExposureMode.MOVING_CROWD, LongExposureMode.STARRY_SKY)) {
+            for (steady in listOf(false, true)) assertEquals("$m", dusk.product, plan(m, dusk, steady).exposure.product, 0.5)
+        }
+        // Full sun: many short frames instead of a grey filter, not a white picture
+        val sun = Exposure(0.0002, 100f)
+        for (m in LongExposureMode.entries.filter { it != LongExposureMode.LIGHT_PAINTING }) assertTrue("$m", plan(m, sun).exposure.product <= sun.product * 1.01)
+        val bright = plan(LongExposureMode.SILKY_WATER, sun, burnt = 0.05f)
+        assertEquals(sun.product * 0.7, bright.exposure.product, 1e-3)
+        assertEquals(1 / 0.7f, bright.gain, 1e-4f)
+        assertEquals("1/20 ISO 283", street.label)
+        // Six frames at least, however dark the sky
+        val sky = ExposurePlans.longExposure(LongExposureMode.STARRY_SKY, Exposure(0.1, 6400f), limits, true, seconds = 2.0).exposure
+        assertTrue("${sky.sec}", sky.sec <= 1.0 / 3 + 1e-9)
         assertEquals(752 to 2006, ExposurePlans.longExposureSize(CaptureBody.PHOTO_43, PORTRAIT, 2006).let { (it.first / 2) to it.second })
         assertEquals(2006 to 740, ExposurePlans.longExposureSize(CaptureBody.XPAN, LANDSCAPE_LEFT, 2006))
         assertEquals(2400 to 2400, ExposurePlans.longExposureSize(CaptureBody.RATIO_11, PORTRAIT, 4012))

@@ -1,6 +1,5 @@
 package com.auri.camera.longexp
 
-import com.auri.camera.longexp.LongExposurePacer.Step
 import com.auri.camera.model.LongExposureMode
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -34,11 +33,8 @@ class AmbilightConfigTest {
     }
 
     @Test
-    fun tenFramesASecond() {
+    fun previewsThreeTimesASecond() {
         val p = LongExposurePacer()
-        val steps = (0 until 30).map { p.next(100 + it / 30.0 + 1e-6 * it) }
-        assertEquals(10, steps.count { it != Step.SKIP })
-        assertEquals(Step.ADD_AND_PREVIEW, steps[0])
-        assertEquals(4, steps.count { it == Step.ADD_AND_PREVIEW })
+        assertEquals(4, (0 until 30).count { p.wantsPreview(100 + it / 30.0 + 1e-6 * it) })
     }
 }

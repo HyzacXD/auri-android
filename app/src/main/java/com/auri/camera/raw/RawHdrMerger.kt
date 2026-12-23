@@ -36,9 +36,14 @@ object RawHdrMerger {
         val alignmentStats: List<FrameAlignmentStats>,
         val unpackMs: Double,
         val alignMs: Double,
-        val mergeMs: Double
+        val mergeMs: Double,
+        /** Frames that really count at each quad (`Fmt.R32F`): 1 where something moved. `null` for a single frame. */
+        val counts: GpuImage? = null
     ) : AutoCloseable {
-        override fun close() = bayerR32f.close()
+        override fun close() {
+            bayerR32f.close()
+            counts?.close()
+        }
     }
 
     /**
@@ -361,6 +366,7 @@ object RawHdrMerger {
             var accWIn = gpu.image(quadW, quadH, Fmt.R32F, linear = true)
             var accWOut = gpu.image(quadW, quadH, Fmt.R32F, linear = true)
             val stats = ArrayList<FrameAlignmentStats>(frames.size - 1)
+            var handedOn = false
 
             try {
                 var firstAlt = true
@@ -434,6 +440,7 @@ object RawHdrMerger {
                 val tNorm = System.nanoTime()
                 val bayer = normalizePlanesToBayer(gpu, accSumIn, accWIn, activeW, activeH)
                 mergeNs += System.nanoTime() - tNorm
+                handedOn = true
 
                 return MergeResult(
                     bayerR32f = bayer,
@@ -442,12 +449,13 @@ object RawHdrMerger {
                     alignmentStats = stats,
                     unpackMs = unpackNs / 1e6,
                     alignMs = alignNs / 1e6,
-                    mergeMs = mergeNs / 1e6
+                    mergeMs = mergeNs / 1e6,
+                    counts = accWIn
                 )
             } finally {
                 if (!accSumIn.isClosed) accSumIn.close()
                 if (!accSumOut.isClosed) accSumOut.close()
-                if (!accWIn.isClosed) accWIn.close()
+                if (!handedOn && !accWIn.isClosed) accWIn.close()
                 if (!accWOut.isClosed) accWOut.close()
                 for (lvl in 1 until refPyr.size) {
                     if (!refPyr[lvl].isClosed) refPyr[lvl].close()

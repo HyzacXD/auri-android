@@ -388,6 +388,13 @@ class RawPipelineInstrumentedTest {
         assertEquals("brightness of shadows", 1.0, dark / expectedDark, 0.012)
 
         val moving = merged(burst(true))
+        // Told to the noise reduction: all frames count where nothing moved, and hardly more than one where the square was
+        val counts = GpuContext.stills.run {
+            RawHdrMerger.mergeBurst(this, burst(true), preferredRefIndex = 0).use { m -> downloadFloats(m.counts!!) }
+        }
+        fun count(xs: IntRange, ys: IntRange) = ys.flatMap { y -> xs.map { x -> counts[(y / 2 * (w / 2) + x / 2) * 4].toDouble() } }.average()
+        assertTrue("still ${count(40..180, 150..240)}", count(40..180, 150..240) > 4.2)
+        assertTrue("moved ${count(204..234, 64..94)}", count(204..234, 64..94) < 1.8)
         // Where the square is in the other frames only
         var ghost = 0.0
         for (i in 1..4) {

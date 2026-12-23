@@ -16,7 +16,9 @@ import com.auri.camera.gpu.GpuContext
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.gpu.PreviewSurface
+import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.model.RenderParams
+import com.auri.camera.multiframe.GrayImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +53,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     private var camera: CameraTexture? = null
     private var retired: CameraTexture? = null
     private var last: GpuImage? = null
+    private var seenNs = 0L
     /** What the viewfinder showed when the intro began; stands in while the camera restarts. */
     private var held: GpuImage? = null
 
@@ -69,9 +72,19 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     @Volatile
     var paused = false
 
-    /** Sees every frame on the GL thread. `full` loads it in the camera's size; the caller closes that. */
+    /**
+     * Sees every new frame once, on the GL thread. `full` loads it in the camera's size; the caller closes that. Meanwhile the
+     * viewfinder is not drawn: something else covers it, and the time is needed.
+     */
     @Volatile
     var onFrame: ((gpu: Gpu, full: () -> GpuImage) -> Unit)? = null
+
+    /** Sees a grey copy of every new frame, at most 512 pixels long, with the camera's time, on the GL thread. */
+    @Volatile
+    var onSmallFrame: ((GrayImage, Long) -> Unit)? = null
+
+    /** Runs [block] on the GL thread, after everything the frame handlers did. */
+    suspend fun <T> idle(block: () -> T): T = gpu.submit { block() }
 
     /** Counts drawn frames. */
     @Volatile
@@ -175,7 +188,16 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         if (texture.timestampNs == 0L) return showHeld()
         framesDrawn++
         intro?.let { if (it.start == 0L) it.start = SystemClock.uptimeMillis() }
-        onFrame?.invoke(gpu) { texture.acquireImage(fullSize.width, fullSize.height) }
+        onSmallFrame?.let { see ->
+            if (texture.timestampNs != seenNs) see(LongExposureAccumulator.gray(gpu, frame), texture.timestampNs)
+            seenNs = texture.timestampNs
+        }
+        onFrame?.let { see ->
+            // Drawing again for a changed look must not show it the same moment twice
+            if (texture.timestampNs != seenNs) see(gpu) { texture.acquireImage(fullSize.width, fullSize.height) }
+            seenNs = texture.timestampNs
+            return
+        }
         if (paused || !screen.isAttached) return
         graded(gpu, frame).use(::show)
     }

@@ -75,7 +75,9 @@ class LongExposureInstrumentedTest {
         fun ss(a: Double, b: Double, x: Double) = ((x - a) / (b - a)).coerceIn(0.0, 1.0).let { it * it * (3 - 2 * it) }
         fun y(v: DoubleArray) = .2126 * v[0] + .7152 * v[1] + .0722 * v[2]
         val peak = DoubleArray(3) { ch(light, it) }
-        val out = DoubleArray(3) { (ch(light, it) + 7 * ch(dark, it)) / 8 }
+        // Near-white light counts up to three times in the mean
+        fun lift(v: Double) = v / (1 - v * 2 / 3)
+        val out = DoubleArray(3) { ((lift(ch(light, it)) + 7 * lift(ch(dark, it))) / 8).let { v -> v / (1 + v * 2 / 3) } }
         val over = y(peak) - y(out)
         val k = when (mode) {
             LongExposureMode.NEON_TRAILS -> ss(.05, .22, over)
@@ -180,6 +182,97 @@ class LongExposureInstrumentedTest {
         assertEquals(w to h, photo.width to photo.height)
         for ((x, y) in stars.take(8)) assertTrue(photo.getPixel(x + 9, y) and 255 > 120)
         assertTrue(photo.getPixel(5, 5) and 255 < 30)
+    }
+
+    /** A tail light 20 px long that moves 40 px in each frame, exposed the whole time: some places see it in two frames. */
+    @Test
+    fun trailsAreNotCutBetweenFrames() {
+        fun lit(n: Int, x: Int): Double {
+            // Share of the frame in which the light covers x
+            val from = max((x - 20) / 40.0, n.toDouble())
+            val to = minOf(x / 40.0, n + 1.0)
+            return max(0.0, to - from)
+        }
+        val px = expose(LongExposureMode.NEON_TRAILS, 8) { n, x, y ->
+            val v = if (y in 100..119) 0.01 + 0.8 * lit(n, x) else 0.01
+            grey(gam(v))
+        }
+        val trail = (60..240).map { lin(px.at(it, 110, 1)) }
+        assertTrue("from ${trail.min()} to ${trail.max()}", trail.min() > trail.max() * 0.8)
+        assertTrue("bright ${trail.average()}", trail.average() > 0.33)
+    }
+
+    @Test
+    fun noiseIsNotATrail() {
+        val r = java.util.Random(3)
+        for (mode in listOf(LongExposureMode.NEON_TRAILS, LongExposureMode.LIGHT_PAINTING, LongExposureMode.STAR_TRAILS)) {
+            val px = GpuContext.stills.run {
+                // Large enough for the noise to be measured
+                LongExposureAccumulator(context, 640, 640, mode).use { acc ->
+                    repeat(24) {
+                        val data = FloatArray(640 * 640 * 4) { i -> if (i % 4 == 3) 1f else gam((0.03 + r.nextGaussian() * 0.012).coerceIn(0.0, 1.0)).toFloat() }
+                        uploadFloats(640, 640, data).use { acc.addFrame(this, it, true) }
+                    }
+                    acc.preview(this, maxEdge = 640)!!.use { downloadFloats(it) }
+                }
+            }
+            val bright = (0 until 640 * 640).count { lin(px[it * 4 + 1].toDouble()) > 0.045 } / (640.0 * 640)
+            assertTrue("$mode: $bright of the picture", bright < 0.002)
+        }
+    }
+
+    @Test
+    fun aSharpPhotoGivesDetailOnlyWhereNothingMoved() {
+        fun fine(x: Double, y: Double) = 0.10 * sin(x * 1.9) * sin(y * 1.7 + 0.4)
+        val merged = GpuContext.stills.run {
+            LongExposureAccumulator(context, w, h, LongExposureMode.SILKY_WATER).use { acc ->
+                for (n in 0 until 12) frame { x, y ->
+                    // Water below, different in every frame; above, a wall whose finest pattern these frames cannot show
+                    grey(if (y >= 400) 0.45 + 0.2 * sin(x / 6.0 + n * 2.1 + sin(y / 5.0 + n)) else texture(x.toDouble(), y.toDouble()))
+                }.use { acc.addFrame(this, it, true) }
+                val data = FloatArray(w * 2 * h * 2 * 4) { i ->
+                    val x = (i / 4 % (w * 2) - .5) / 2
+                    val y = (i / 4 / (w * 2) - .5) / 2
+                    // Darker than the exposure
+                    if (i % 4 == 3) 1f else (0.85 * (if (y >= 400) 0.45 + 0.2 * sin(x / 6 + 1 + sin(y / 5)) else texture(x, y) * (1 + fine(x, y)))).coerceIn(0.0, 1.0).toFloat()
+                }
+                uploadFloats(w * 2, h * 2, data).use { photo ->
+                    val place = acc.place(this, photo)
+                    assertTrue("the photo was not found", place != null)
+                    acc.steady(this)!!.use { steady -> acc.finish(this)!!.use { SharpLayer.apply(this, context, it, photo, place!!, steady) } }
+                }
+            }
+        }.use { it.toBitmap() }
+        assertEquals(w * 2 to h * 2, merged.width to merged.height)
+        // How much of the photo's finest pattern arrived
+        fun share(rows: IntRange): Double {
+            var both = 0.0
+            var own = 0.0
+            for (py in rows) for (px in 80 until 560) {
+                val f = fine((px - .5) / 2, (py - .5) / 2)
+                both += f * (merged.getPixel(px, py) and 255) / 255.0
+                own += f * f * 0.40
+            }
+            return both / own
+        }
+        assertTrue("wall ${share(100..700)}", share(100..700) > 0.6)
+        // Waves of the one moment of the photo must not appear in the smooth water
+        var rough = 0.0
+        for (py in 880..1150 step 3) for (px in 80 until 540) rough += abs((merged.getPixel(px, py) and 255) - (merged.getPixel(px + 19, py) and 255))
+        assertTrue("water ${rough / (91 * 460)}", rough / (91 * 460) < 12)
+    }
+
+    /** Not a limit, but the time to look at when a phone misses frames. */
+    @Test
+    fun followsEveryFrameOfAShakyHand() {
+        val px = expose(LongExposureMode.NEON_TRAILS, 20, tripod = false) { n, x, y ->
+            val a = n * 0.0012
+            grey(texture(x + n * 0.8 - y * a, y - n * 0.6 + x * a))
+        }
+        var sum = 0.0
+        for (y in 60 until h - 60) for (x in 60 until w - 60) sum += abs(px.at(x, y, 1) - texture(x.toDouble(), y.toDouble()))
+        val error = sum / ((h - 120) * (w - 120)) * 255
+        assertTrue("$error/255", error < 3)
     }
 
     @Test

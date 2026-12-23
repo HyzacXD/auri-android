@@ -17,6 +17,7 @@ import com.auri.camera.gpu.GpuImage
 import com.auri.camera.library.LibraryStore
 import com.auri.camera.library.MediaExport
 import com.auri.camera.longexp.LongExposureAccumulator
+import com.auri.camera.longexp.SharpLayer
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.ExifMetadata
@@ -349,15 +350,55 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
 
     /** Finishes a long exposure on the [gpu] that collected it; closes [stack]. */
     @Throws(IOException::class)
-    suspend fun longExposure(gpu: GpuContext, stack: LongExposureAccumulator, shot: Shot, mode: LongExposureMode, exif: ExifMetadata): Developed {
+    suspend fun longExposure(gpu: GpuContext, stack: LongExposureAccumulator, shot: Shot, mode: LongExposureMode, exif: ExifMetadata, sharp: Frame? = null): Developed {
         val count = stack.frameCount
-        val merged = gpu.submit { stack.use { it.finish(this) } } ?: throw IOException("No frames were exposed")
+        val still = sharp?.let { f -> withContext(Dispatchers.Default) { sharpen { decode(shot, f) } } }
+        val merged = gpu.submit { stack.use { finished(this, it, still, shot.params) } } ?: throw IOException("No frames were exposed")
+        still?.recycle()
         val master = merged.use { it.toBitmap() }
         val params = shot.params.copy(sceneTier = shot.sceneTier, lunaBadgeText = "IRO. ${mode.fullTitle}")
         val photo = GpuContext.stills.submit { pipeline.renderFull(this, master, params, exif, applyCrop = false, applyFrame = params.autoFrame) }
         library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.LONG_EXP, NormalAlgo.HARDWARE_ISP, null)
         MediaExport.savePhoto(app, photo, exif, "${filterName(params)} ${mode.fullTitle}", ultraHdr = params.ultraHdr)
         return Developed(photo, master, exif, "${mode.fullTitle}: $count frames blended")
+    }
+
+    /** The exposure, with the detail of [photo] where nothing moved. Whatever goes wrong with that, the exposure itself is kept. */
+    private fun finished(gpu: Gpu, stack: LongExposureAccumulator, photo: Bitmap?, params: RenderParams): MappedImage? {
+        var steady: GpuImage? = null
+        var still: GpuImage? = null
+        try {
+            val place = photo?.let {
+                sharpen {
+                    steady = stack.steady(gpu)
+                    if (steady == null) null else {
+                        still = cropped(gpu, gpu.upload(it), params)
+                        stack.place(gpu, still!!)
+                    }
+                }
+            }
+            val exposure = stack.finish(gpu) ?: return null
+            if (place == null) {
+                if (photo != null) Log.i("PhotoProcessor", "the sharp photo does not fit the long exposure")
+                return exposure
+            }
+            val both = sharpen { SharpLayer.apply(gpu, app, exposure, still!!, place, steady!!) } ?: return exposure
+            exposure.close()
+            return both
+        } finally {
+            steady?.close()
+            still?.close()
+        }
+    }
+
+    private inline fun <T> sharpen(block: () -> T?): T? = try {
+        block()
+    } catch (e: GpuException) {
+        Log.w("PhotoProcessor", "long exposure without its sharp photo", e)
+        null
+    } catch (e: IOException) {
+        Log.w("PhotoProcessor", "long exposure without its sharp photo", e)
+        null
     }
 
     @Throws(IOException::class)

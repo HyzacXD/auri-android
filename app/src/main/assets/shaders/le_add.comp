@@ -1,5 +1,5 @@
 #version 310 es
-// Long exposure: adds a frame in linear light and keeps the brightest instant of every pixel.
+// Long exposure: adds a frame in linear light, keeps the brightest instant of every pixel and how much it changes.
 precision highp float;
 precision highp int;
 precision highp sampler2D;
@@ -8,8 +8,13 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(binding = 0) uniform highp sampler2D uSrc;
 layout(std430, binding = 0) buffer Sums { float sums[]; };  // linear r, g, b
-layout(std430, binding = 1) buffer Peaks { uvec2 peaks[]; };  // r, g | b as half floats
+// Per pixel uPeaks pairs. The first: r, g | b of the brightest instant, excess light three frames ago (half floats).
+// The second: the last two frames, packed.
+layout(std430, binding = 1) buffer Peaks { uvec2 peaks[]; };
+layout(std430, binding = 3) buffer Motion { vec2 motion[]; };
 uniform int uPeaks;
+uniform int uMotion;
+uniform float uFrames;  // added so far
 
 uniform mat3 uMap;     // full photo pixel -> frame pixel
 uniform ivec2 uSize;   // size of this strip
@@ -20,14 +25,14 @@ vec3 texel(ivec2 p) {
     return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
 }
 
-// Frame colour rounded to 8 bits; beyond the frame its border repeats
+// Beyond the frame its border repeats
 vec3 frame(ivec2 gid) {
     vec3 h = uMap * vec3(float(gid.x), float(gid.y + uY0), 1.0);
     vec2 q = clamp(h.xy / h.z, vec2(-2.0), vec2(textureSize(uSrc, 0) + ivec2(1)));
     ivec2 i = ivec2(floor(q));
     vec2 f = q - vec2(i);
     vec3 c = mix(mix(texel(i), texel(i + ivec2(1, 0)), f.x), mix(texel(i + ivec2(0, 1)), texel(i + ivec2(1, 1)), f.x), f.y);
-    return floor(clamp(c, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+    return clamp(c, 0.0, 1.0);
 }
 
 vec3 decode(vec3 c) {
@@ -36,6 +41,59 @@ vec3 decode(vec3 c) {
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
+// Near-white light counts up to three times while it is averaged, which is undone afterwards: a headlight was brighter than
+// the white it was cut off at. What stays the same comes out unchanged.
+const float SOFT = 2.0 / 3.0;
+
+vec3 lift(vec3 c) {
+    return c / (1.0 - SOFT * c);
+}
+
+vec3 unlift(vec3 c) {
+    return c / (1.0 + SOFT * c);
+}
+
+// How much each pixel changes (Welford, on roots of light, whose noise is much the same everywhere)
+void watch(int i, float light, float before) {
+    float v = sqrt(max(0.0, light));
+    if (uFirst != 0) {
+        motion[i] = vec2(v, 0.0);
+        return;
+    }
+    vec2 m = motion[i];
+    float d = v - m.x;
+    m.x += d / (before + 1.0);
+    motion[i] = vec2(m.x, m.y + d * (v - m.x));
+}
+
+uint pack9(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    float top = max(max(c.r, c.g), max(c.b, 1e-6));
+    int e = clamp(int(ceil(log2(top))) + 24, 0, 31);
+    uvec3 v = uvec3(min(floor(c * exp2(33.0 - float(e)) + 0.5), 511.0));
+    return v.r | v.g << 9 | v.b << 18 | uint(e) << 27;
+}
+
+vec3 unpack9(uint p) {
+    return vec3(float(p & 511u), float(p >> 9 & 511u), float(p >> 18 & 511u)) * exp2(float(p >> 27) - 33.0);
+}
+
+/*
+ * A light that passes a pixel just while one frame ends and the next begins is split between the two, and a trail made of
+ * the brightest instants would be dashed there. `a` came before `b`; if the pixel was dark before and after, both belong to
+ * the same passing light and are put together again. `usual` is the light without it.
+ */
+vec3 joined(vec3 a, vec3 b, vec3 usual, float outside) {
+    vec3 xa = max(a - usual, 0.0);
+    vec3 xb = max(b - usual, 0.0);
+    float la = dot(xa, LUMA);
+    float lb = dot(xb, LUMA);
+    float most = max(max(la, lb), 1e-4);
+    float share = min(la, lb) / most;
+    float k = (1.0 - smoothstep(0.25, 0.6, outside / most)) * smoothstep(0.08, 0.2, share);
+    return la > lb ? a + xb * k : b + xa * k;
+}
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     if (gid.x >= uSize.x || gid.y >= uSize.y) {
@@ -43,20 +101,49 @@ void main() {
     }
     int i = gid.y * uSize.x + gid.x;
     vec3 c = decode(frame(gid));
+    vec3 l = lift(c);
+    vec3 before = uFirst != 0 ? l : vec3(sums[i * 3], sums[i * 3 + 1], sums[i * 3 + 2]);
     if (uFirst != 0) {
-        sums[i * 3] = c.r;
-        sums[i * 3 + 1] = c.g;
-        sums[i * 3 + 2] = c.b;
+        sums[i * 3] = l.r;
+        sums[i * 3 + 1] = l.g;
+        sums[i * 3 + 2] = l.b;
     } else {
-        sums[i * 3] += c.r;
-        sums[i * 3 + 1] += c.g;
-        sums[i * 3 + 2] += c.b;
+        sums[i * 3] += l.r;
+        sums[i * 3 + 1] += l.g;
+        sums[i * 3 + 2] += l.b;
+    }
+    if (uMotion != 0) {
+        watch(i, dot(c, LUMA), uFrames);
     }
     if (uPeaks == 0) {
         return;
     }
     // The whole colour of the instant, so that tail lights and stars keep their hue
-    if (uFirst != 0 || dot(c, LUMA) > dot(vec3(unpackHalf2x16(peaks[i].x), unpackHalf2x16(peaks[i].y).x), LUMA)) {
-        peaks[i] = uvec2(packHalf2x16(c.rg), packHalf2x16(vec2(c.b, 0.0)));
+    int at = i * uPeaks;
+    if (uFirst != 0) {
+        peaks[at] = uvec2(packHalf2x16(c.rg), packHalf2x16(vec2(c.b, 0.0)));
+        if (uPeaks > 1) {
+            peaks[at + 1] = uvec2(pack9(c), 0u);
+        }
+        return;
     }
+    vec2 rest = unpackHalf2x16(peaks[at].y);
+    vec3 peak = vec3(unpackHalf2x16(peaks[at].x), rest.x);
+    vec3 best = c;
+    if (uPeaks > 1) {
+        vec3 last = unpack9(peaks[at + 1].x);
+        vec3 older = unpack9(peaks[at + 1].y);
+        // The last two can be judged only now, when it is known what follows. They do not count as usual themselves
+        vec3 usual = uFrames > 2.5 ? unlift(max(before - lift(older) - lift(last), 0.0) / (uFrames - 2.0)) : min(c, min(older, last));
+        vec3 pair = joined(older, last, usual, max(rest.y, dot(max(c - usual, 0.0), LUMA)));
+        if (dot(pair, LUMA) > dot(best, LUMA)) {
+            best = pair;
+        }
+        rest.y = dot(max(older - usual, 0.0), LUMA);
+        peaks[at + 1] = uvec2(pack9(c), peaks[at + 1].x);
+    }
+    if (dot(best, LUMA) > dot(peak, LUMA)) {
+        peak = best;
+    }
+    peaks[at] = uvec2(packHalf2x16(peak.rg), packHalf2x16(vec2(peak.b, rest.y)));
 }
