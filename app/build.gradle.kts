@@ -15,8 +15,8 @@ android {
         applicationId = "com.auri.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20008
-        versionName = "1.1.0-beta1"
+        versionCode = 20009
+        versionName = "1.1.0-beta2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
