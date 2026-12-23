@@ -279,7 +279,7 @@ enum class NormalAlgo(
         1,
         "RAW 1× HDR+",
         "RAW HDR+",
-        "Skips most of the phone's own processing: 1 to 5 RAW shots are merged and developed by Auri. More room in skies and shadows, but slower and without digital zoom. HQ RAW does nearly the same, always with 3 shots."
+        "Skips most of the phone's own processing: 1 to 5 RAW shots are merged and developed by Auri. More room in skies and shadows, but slower and without digital zoom. HQ RAW does nearly the same, with 3 to 6 shots."
     ),
     PROCESS_ZERO(
         2,

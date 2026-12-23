@@ -17,6 +17,8 @@ uniform mat3 uMap;     // full output pixel -> source pixel
 uniform int uOutY0;    // first output row
 uniform int uDecode;   // 1 = sRGB source
 uniform float uGain;   // exposure of this frame against the anchor
+uniform int uSrcY0;     // uSrc may hold only some rows of the frame: the first one, and how many the frame has
+uniform int uSrcHeight;
 
 vec2 shiftAt(vec2 halfPixel) {
     // Between tile centres, unless the neighbours move differently: then the nearest tile alone
@@ -47,6 +49,7 @@ float gainAt(vec2 p) {
 }
 
 vec3 fetch(ivec2 p) {
+    p.y = clamp(p.y, 0, uSrcHeight - 1) - uSrcY0;
     return texelFetch(uSrc, clamp(p, ivec2(0), textureSize(uSrc, 0) - ivec2(1)), 0).rgb;
 }
 
@@ -80,7 +83,7 @@ void main() {
         mix(trust(t0 + ivec2(0, 1)), trust(t0 + ivec2(1, 1)), tf.x), tf.y);
     vec3 h = uMap * vec3(full + 2.0 * shiftAt(halfPixel), 1.0);
     vec2 q = h.xy / h.z;
-    vec2 last = vec2(textureSize(uSrc, 0) - ivec2(1));
+    vec2 last = vec2(textureSize(uSrc, 0).x - 1, uSrcHeight - 1);
     if (w <= 0.0 || !(q.x >= -0.51 && q.y >= -0.51 && q.x <= last.x + 0.51 && q.y <= last.y + 0.51)) {
         imageStore(uOut, gid, vec4(0.0));
         return;

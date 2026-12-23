@@ -270,4 +270,9 @@ class CameraRulesTest {
         assertFalse(Controls.usesTorch(PhoneQuirks.of("vivo", "vivo"), listOf(1, always)))
         assertTrue("a phone without that way of metering", Controls.usesTorch(PhoneQuirks(), listOf(1)))
     }
+
+    @Test
+    fun hqRawTakesMoreFramesTheDarkerItIs() {
+        assertEquals(listOf(3, 3, 4, 5, 6), (1..5).map(com.auri.camera.raw.RawCapturePolicy::hqFrames))
+    }
 }

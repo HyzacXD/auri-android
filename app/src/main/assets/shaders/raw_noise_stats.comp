@@ -1,0 +1,66 @@
+#version 310 es
+// Per tile of 16 x 16 quads and colour plane: brightness, how much two aligned frames differ, and how rough the first one is by
+// itself. From the calmest tiles BurstNoise learns the noise of the burst.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uRefPlanes;
+layout(binding = 1) uniform highp sampler2D uAltPlanes;
+layout(binding = 2) uniform highp sampler2D uFlow;
+layout(rgba32f, binding = 0) writeonly uniform highp image2D uMean;
+layout(rgba32f, binding = 1) writeonly uniform highp image2D uDifference; // variance; negative where the tile is of no use
+layout(rgba32f, binding = 2) writeonly uniform highp image2D uOwn;        // variance
+
+uniform float uEvScale;
+
+vec4 ref(ivec2 p) {
+    return texelFetch(uRefPlanes, p, 0);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 grid = textureSize(uFlow, 0);
+    if (gid.x >= grid.x || gid.y >= grid.y) {
+        return;
+    }
+    ivec2 size = textureSize(uRefPlanes, 0);
+    // Whole quads only: interpolating would remove noise and hide how much there is
+    ivec2 shift = ivec2(floor(texelFetch(uFlow, gid, 0).xy + 0.5));
+    ivec2 p0 = gid * 16;
+    ivec2 a0 = p0 + shift;
+    if (any(lessThan(p0, ivec2(1))) || any(greaterThan(p0 + 17, size)) || any(lessThan(a0, ivec2(0))) || any(greaterThan(a0 + 16, size))) {
+        imageStore(uMean, gid, vec4(0.0));
+        imageStore(uDifference, gid, vec4(-1.0));
+        imageStore(uOwn, gid, vec4(0.0));
+        return;
+    }
+    vec4 mean = vec4(0.0);
+    vec4 d1 = vec4(0.0);
+    vec4 d2 = vec4(0.0);
+    vec4 own = vec4(0.0);
+    vec4 top = vec4(0.0);
+    for (int y = 0; y < 16; y++) {
+        for (int x = 0; x < 16; x++) {
+            ivec2 p = p0 + ivec2(x, y);
+            vec4 r = ref(p);
+            vec4 a = texelFetch(uAltPlanes, p + shift, 0);
+            vec4 d = a * uEvScale - r;
+            top = max(top, max(r, a));
+            mean += r;
+            d1 += d;
+            d2 += d * d;
+            vec4 l = ref(p + ivec2(-1, -1)) + ref(p + ivec2(1, -1)) + ref(p + ivec2(-1, 1)) + ref(p + ivec2(1, 1)) + 4.0 * r
+                - 2.0 * (ref(p + ivec2(-1, 0)) + ref(p + ivec2(1, 0)) + ref(p + ivec2(0, -1)) + ref(p + ivec2(0, 1)));
+            own += l * l / 36.0;
+        }
+    }
+    // Burnt-out pixels have no noise
+    vec4 use = step(top, vec4(0.95));
+    imageStore(uMean, gid, mean / 256.0);
+    imageStore(uDifference, gid, mix(vec4(-1.0), max(d2 - d1 * d1 / 256.0, vec4(0.0)) / 255.0, use));
+    imageStore(uOwn, gid, own / 256.0);
+}

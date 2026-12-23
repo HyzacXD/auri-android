@@ -191,8 +191,8 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     /** Share of the current frame (0..1) that is burnt out. */
     suspend fun clippedShare(): Float = gpu.submit {
         val frame = last ?: return@submit 0f
-        val px = CiOps.lanczosScale(this, frame, outputWidth = 48, outputHeight = 64).use { downloadFloats(it) }
-        (0 until 48 * 64).count { maxOf(px[it * 4], px[it * 4 + 1], px[it * 4 + 2]) > 0.985f } / (48f * 64)
+        val px = CiOps.lanczosScale(this, frame, outputWidth = 192, outputHeight = 256).use { downloadFloats(it) }
+        (0 until 192 * 256).count { maxOf(px[it * 4], px[it * 4 + 1], px[it * 4 + 2]) > 0.985f } / (192f * 256)
     }
 
     /** After [open], once the camera uses the new surface. */

@@ -61,7 +61,8 @@ object RawSuperRes {
         val others = frames.indices
             .filter { it != best && frames[it].activeWidth == first.activeWidth && frames[it].activeHeight == first.activeHeight }
             .filter { sharp[it] >= sharp.max() * 0.42 }.map { frames[it] }
-        val aligned = if (others.isEmpty()) emptyList() else align(gpu, first, others)
+        val noise = RawHdrMerger.NoiseOfBurst(first)
+        val aligned = if (others.isEmpty()) emptyList() else align(gpu, first, others, noise)
         gpu.trimPool(0L)
         val alignedAt = System.nanoTime()
 
@@ -75,7 +76,7 @@ object RawSuperRes {
                 try {
                     for (a in aligned) flows += upload(gpu, a.motion)
                     val still = upload(gpu, HandShake(1, 1, FloatArray(2))).also { flows += it }
-                    Merge(gpu, first, aligned, flows, still, setup).use { merge ->
+                    Merge(gpu, first, aligned, flows, still, setup, noise.profile).use { merge ->
                         for (y0 in 0 until outH step stripRows) {
                             val y1 = min(outH, y0 + stripRows)
                             val part = strip(gpu, merge, first, setup, aligned.size + 1, y0, y1, orientation)
@@ -103,11 +104,8 @@ object RawSuperRes {
 
     private fun upload(gpu: Gpu, motion: HandShake) = gpu.uploadFloats(motion.columns, motion.rows, motion.texels(), Fmt.RGBA32F, linear = true)
 
-    private fun align(gpu: Gpu, first: RawFrame, others: List<RawFrame>): List<Aligned> {
+    private fun align(gpu: Gpu, first: RawFrame, others: List<RawFrame>, noise: RawHdrMerger.NoiseOfBurst): List<Aligned> {
         val out = ArrayList<Aligned>()
-        val noise = first.meta.effectiveNoiseProfile()
-        val noiseS = (noise[0] + noise[2] + noise[4] + noise[6]) / 4
-        val noiseO = (noise[1] + noise[3] + noise[5] + noise[7]) / 4
         val (planes, luma) = RawHdrMerger.unpackToPlanes(gpu, first)
         planes.use {
             luma.use {
@@ -123,7 +121,9 @@ object RawSuperRes {
                         if (whole != null) {
                             val start = HandShake.of(whole.anchorToMoving, columns, rows)
                             val refined = upload(gpu, start).use { s ->
-                                RawHdrMerger.refineTiles(gpu, planes, movingPlanes, s, exposure, noiseS, noiseO).use { gpu.downloadFloats(it) }
+                                noise.learn(gpu, f, planes, movingPlanes, exposure) { noiseS, noiseO ->
+                                    RawHdrMerger.refineTiles(gpu, planes, movingPlanes, s, exposure, noiseS, noiseO)
+                                }.use { gpu.downloadFloats(it) }
                             }
                             out += Aligned(f, start.smoothed(refined), exposure)
                         }
@@ -176,7 +176,9 @@ object RawSuperRes {
     /** The merge itself, still in white balanced camera colours. */
     private class Merge(
         private val gpu: Gpu, private val first: RawFrame, private val frames: List<Aligned>, private val flows: List<GpuImage>,
-        private val still: GpuImage, private val setup: RawDeveloper.Setup
+        private val still: GpuImage, private val setup: RawDeveloper.Setup,
+        /** See [BurstNoise]. */
+        profile: FloatArray
     ) : AutoCloseable {
         private val w = first.activeWidth
         private val h = first.activeHeight
@@ -194,7 +196,6 @@ object RawSuperRes {
         private val flat: Float
 
         init {
-            val profile = RawHdrMerger.shiftedNoiseProfile(first.meta.effectiveNoiseProfile(), first.activeArray.left, first.activeArray.top)
             val wb = setup.color.wbGainsRggb
             for (pos in 0..3) {
                 val ch = first.effectiveCfa.rggbChannelAt(pos)

@@ -287,7 +287,7 @@ class CameraEngineInstrumentedTest {
     fun mergedPhotos() {
         val seen = preview()
         assertSameView("hq", shoot(CaptureMode.HQ).master!!, seen)
-        toast(Regex("^HQ: Burst 4"))
+        toast(Regex("^HQ: Burst [46]"))
         assertTrue(shoot(CaptureMode.UP, 120_000).picture.width > 0)
         toast(Regex("^Ultra Pixel: Merged"))
     }
@@ -299,7 +299,7 @@ class CameraEngineInstrumentedTest {
         val p = shoot(CaptureMode.HQ_RAW)
         save("hq_raw", p.picture)
         assertSameView("hq raw", p.master!!, seen)
-        toast(Regex("^HQ RAW: Fused 3/3 16-bit"))
+        toast(Regex("^HQ RAW: Fused ([3-6])/\\1 16-bit"))
         settings.setSaveToAuriLibrary(true)
         val library = LibraryStore.getInstance(context, settings)
         val known = library.assets.value.map { it.id }.toSet()

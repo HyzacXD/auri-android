@@ -1,5 +1,5 @@
 #version 310 es
-// Robust pairwise merge in the 4-plane linear Bayer domain weighted by SENSOR_NOISE_PROFILE.
+// Robust pairwise merge in the 4-plane linear Bayer domain weighted by the noise that BurstNoise measured.
 // Shared-memory 18x18 halo computes 3x3 patch mean discrepancy + 3x3 local energy discrepancy
 // + per-pixel discrepancy so static frames merge cleanly (~sqrt(N)) while motion areas fall back to Ref.
 precision highp float;
@@ -28,6 +28,7 @@ uniform int uFlowRowOffsetQ; // First quad row of this strip inside the whole-im
 uniform int uInitFromRef; // 1 on first alternate frame to seed accumulator with (ref, 1.0)
 
 shared vec4 sDiff[18][18];
+shared vec4 sRef[18][18];
 shared float sValid[18][18];
 
 vec4 catmullRomWeights(float t) {
@@ -98,6 +99,7 @@ void loadHaloSample(int sx, int sy, ivec2 qp) {
     vec4 altEq = altRaw * uEvScale;
     bool altClipped = any(greaterThan(altRaw, vec4(0.99))) && any(lessThan(refV, vec4(0.95)));
     sDiff[sy][sx] = altEq - refV;
+    sRef[sy][sx] = refV;
     sValid[sy][sx] = (inBounds && !altClipped) ? 1.0 : 0.0;
 }
 
@@ -134,12 +136,14 @@ void main() {
 
     vec4 sumD = vec4(0.0);
     vec4 sumD2 = vec4(0.0);
+    vec4 sumR = vec4(0.0);
     float vCnt = 0.0;
     for (int dy = 0; dy <= 2; dy++) {
         for (int dx = 0; dx <= 2; dx++) {
             vec4 d = sDiff[lid.y + dy][lid.x + dx];
             float v = sValid[lid.y + dy][lid.x + dx];
             sumD += d * v;
+            sumR += sRef[lid.y + dy][lid.x + dx] * v;
             sumD2 += (d * d) * v;
             vCnt += v;
         }
@@ -148,8 +152,10 @@ void main() {
     vec4 meanD = sumD * invCnt;
     vec4 meanD2 = sumD2 * invCnt;
 
-    // Expected noise variance of (altEq - refV) from SENSOR_NOISE_PROFILE
-    vec4 sigPos = max(refV, vec4(0.0));
+    // Expected noise variance of (altEq - refV)
+    // The light is the mean of both frames around: a pixel that is dark by chance would set too strict a limit for itself, refuse the
+    // brighter ones and so darken shadows
+    vec4 sigPos = max(sumR * invCnt + 0.5 * meanD, vec4(0.0));
     vec4 varR = max(uNoiseS * sigPos + uNoiseO, vec4(1.0e-8));
     vec4 varA = max((uNoiseS * (sigPos / max(uEvScale, 0.05)) + uNoiseO) * (uEvScale * uEvScale), vec4(1.0e-8));
     vec4 varDiff = varR + varA;

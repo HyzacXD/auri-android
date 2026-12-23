@@ -43,6 +43,9 @@ Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide
 - Frames are aligned and scaled in one interpolation, then decoded to linear light on the GPU.
 - The short highlight exposure is brightened to match the brightened anchor, not only the plain one.
 - The short night frame that rescues lamps is RAW when the others are, and is matched to their brightness; iOS blends in a finished picture. Lamp detail shows with AI denoise only, the classic denoiser smooths it.
+- HQ aligns in tiles and judges by the noise of the burst, as Night does; iOS has one shift for the picture and fixed limits. In dim light it takes 6 frames.
+- HQ RAW takes 3 to 6 frames by light, and darker ones when highlights burn out; iOS always 3 as metered.
+- RAW HDR+ and Ultra Pixel measure the noise on the burst and use the phone's numbers only when that fails, with a reserve of a half; iOS believes the phone. The limits for each pixel follow the light around it in both frames, which keeps shadows from getting darker. Development after the merge still uses the phone's numbers.
 - A long exposure leaves out frames that cannot be lined up; iOS adds them unmoved.
 - RAW HDR+ takes at least three darker frames when highlights burn out, also in full sun.
 - Long Exposure sums live in GPU buffers instead of memory (12 or 20 bytes per pixel). Alignment works on copies of at most 1024 px.

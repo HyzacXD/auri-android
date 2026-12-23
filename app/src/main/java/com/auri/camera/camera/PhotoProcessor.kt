@@ -78,7 +78,11 @@ class SingleJob(
     val zoomed: Boolean = false
 ) : PhotoJob(shot, size)
 
-class MergeJob(shot: Shot, size: Long, var frames: List<Frame>, val requested: Int, val upscale: Double) : PhotoJob(shot, size)
+class MergeJob(
+    shot: Shot, size: Long, var frames: List<Frame>, val requested: Int, val upscale: Double,
+    /** As in [SingleJob]: light the photo should show when its RAW frames were taken darker, else 0. */
+    val meteredProduct: Double = 0.0
+) : PhotoJob(shot, size)
 
 class NightJob(shot: Shot, size: Long, var frames: List<Frame>, var highlight: Frame?, val isTripod: Boolean) : PhotoJob(shot, size)
 
@@ -198,7 +202,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val large = if (shot.mode == CaptureMode.UP) enlargeRaw(shot, raws, params, exif) else null
         val developed = large?.let { (count, pictures) -> pictures.also { used = count } } ?: if (raws.isEmpty()) null else {
             used = raws.size
-            developRaw(shot, raws, RawDevelopmentStyle.forPhoto(false, params.authenticLighting), 0.0, params, exif)
+            developRaw(shot, raws, RawDevelopmentStyle.forPhoto(false, params.authenticLighting), job.meteredProduct, params, exif)
         }
         val (master, photo) = developed ?: run {
             val iso = (exif.iso ?: 100).toFloat()

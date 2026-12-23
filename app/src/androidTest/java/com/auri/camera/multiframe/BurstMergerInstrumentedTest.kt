@@ -163,6 +163,24 @@ class BurstMergerInstrumentedTest {
         merged.close()
     }
 
+    /** Fixed limits took strong noise for movement and left the anchor as noisy as it was. */
+    @Test
+    fun strongNoiseStillMerges() {
+        val w = 720
+        val h = 540
+        val noise = 0.05
+        val clean = jpegLike(light(w, h, SRMatrix.IDENTITY, 1), w, h, 1.0, 0.0, 0)
+        val frames = listOf(SRMatrix.IDENTITY).plus(shake.map { (dx, dy, deg) -> move(w, h, dx, dy, deg) })
+            .mapIndexed { i, m -> jpegLike(light(w, h, m, 1), w, h, 1.0, noise, 20L + i) }
+        GpuContext.stills.run { merger.merge(this, frames, iso = 1600f)!! }.use { merged ->
+            val before = rms(frames[0].pixels(), clean.pixels(), w, 20)
+            val after = rms(merged.image.pixels(), clean.pixels(), w, 20)
+            android.util.Log.i("BurstTest", "strong noise $before -> $after with ${merged.alignedCount} frames")
+            assertEquals(5, merged.alignedCount)
+            assertTrue("noise $before -> $after", after < before * 0.58)
+        }
+    }
+
     @Test
     fun superResolutionEndToEnd() {
         val w = 480

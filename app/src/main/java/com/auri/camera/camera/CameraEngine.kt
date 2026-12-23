@@ -862,6 +862,13 @@ class CameraEngine(
 
     // --- HQ, HQ RAW, Ultra Pixel
 
+    /** A shorter exposure when highlights burn out at [metered], else `null`. */
+    private suspend fun darker(metered: Exposure, limits: SensorLimits): Exposure? {
+        val burnt = live.clippedShare()
+        val plan = RawCapturePolicy.planHdrBurst((metered.sec * 1e9).toLong(), metered.iso.roundToInt(), burnt, (limits.minSec * 1e9).toLong())
+        return if (RawCapturePolicy.isBurnt(burnt)) Exposure(plan.exposureTimeNs / 1e9, min(plan.iso.toFloat(), limits.maxIso)) else null
+    }
+
     private suspend fun runBurst(m: CaptureMode) {
         val isUp = m == CaptureMode.UP
         val s0 = shot(m)
@@ -876,6 +883,8 @@ class CameraEngine(
         _capture.update { it.copy(isCapturing = true, hqFrames = 0, hqTarget = 0, progress = 0.05, label = label) }
         val seen = live.snapshot()
         _fx.update { it.copy(frozenFrame = seen) }
+        val metered = exposure
+        val dark = if (m == CaptureMode.HQ_RAW && rawUsable() && base.exposure == null && s0.traits.info.hasManualSensor) darker(metered, s0.traits.info.limits) else null
         var full = if (native) startFullRes() else null
         var held = false
         try {
@@ -884,17 +893,19 @@ class CameraEngine(
             while (true) {
                 val way = full
                 val raw = rawUsable() && (m == CaptureMode.HQ_RAW || isUp && way == null && link.traits?.rawActive?.let(RawSuperRes::fits) == true)
+                val byLight = LeicaLowLightPolicy.rawBurstFrameCount(metered.iso, metered.sec, false)
                 val count = when {
                     isUp -> if (way != null) 4 else if (raw) gate.framesThatFit(6, rawBytes()) else 6
-                    m == CaptureMode.HQ_RAW -> 3
-                    else -> if (s0.params.body.isXPan) 5 else 4
+                    m == CaptureMode.HQ_RAW && raw -> gate.framesThatFit(RawCapturePolicy.hqFrames(byLight), rawBytes())
+                    // Four are enough in good light, where only detail is to be won
+                    else -> if (byLight >= 4) 6 else if (s0.params.body.isXPan) 5 else 4
                 }
                 _capture.update { it.copy(hqFrames = 0, hqTarget = count, label = if (native && way == null) "ULTRA PIXEL · Burst" else label) }
                 held = holdFocus(250)
                 setSpecial { it.copy(aeLock = true, awbLock = true) }
                 val quality = if (way != null) StillQuality.BEST else StillQuality.MERGE
                 // One JPEG goes along with Ultra Pixel's RAW frames, in case they cannot be developed
-                val specs = List(count) { StillSpec(!raw || isUp && it == 0, raw, quality, current(), s0.rotation, way?.full) }
+                val specs = List(count) { StillSpec(!raw || isUp && it == 0, raw, quality, current().let { c -> if (dark != null && raw) c.copy(exposure = dark) else c }, s0.rotation, way?.full) }
                 frames = expose(specs) { exposed ->
                     _capture.update {
                         val done = max(it.hqFrames, exposed)
@@ -920,7 +931,7 @@ class CameraEngine(
             }
             if (frames.isEmpty()) throw IOException("No burst frames captured")
             val size = frames.sumOf { (it.jpeg?.size ?: 0) + if (it.raw != null) rawBytes() else 0L }
-            val job = MergeJob(s0, size, frames, taken, if (isUp && full == null) 2.0 else 1.0)
+            val job = MergeJob(s0, size, frames, taken, if (isUp && full == null) 2.0 else 1.0, if (dark != null) metered.product else 0.0)
             if (isUp) {
                 // The largest pictures of the app: nothing else may be processed or taken meanwhile
                 _capture.update { it.copy(label = "ULTRA PIXEL · Aligning & Merging...", progress = 0.56) }

@@ -4,6 +4,7 @@ import com.auri.camera.gpu.Fmt
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuBuffer
 import com.auri.camera.gpu.GpuImage
+import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.max
@@ -16,7 +17,7 @@ import kotlin.math.min
  *    cost normalization (accurate in dark scenes while pinning flat noise-only tiles to zero/parent).
  * 3. Sub-pixel last-level Lucas-Kanade / Gauss-Newton refinement across all 4 Bayer planes with
  *    Catmull-Rom interpolation and SNR-relative conditioning.
- * 4. Robust pairwise Bayer merge weighted by `SENSOR_NOISE_PROFILE`, equalizing constant or
+ * 4. Robust pairwise Bayer merge weighted by the noise measured on the burst ([BurstNoise]), equalizing constant or
  *    underexposed bursts via raw sensor exposure product (excluding post-RAW digital boost).
  *
  * Keeps peak GPU memory low by keeping only the reference + one alternate frame resident at a time
@@ -24,6 +25,7 @@ import kotlin.math.min
  */
 object RawHdrMerger {
 
+    private const val TAG = "AuriRaw"
     const val TILE_STEP_QUAD = 16 // 16x16 quad tile = 32x32 full-res Bayer pixels
 
     data class MergeResult(
@@ -154,7 +156,9 @@ object RawHdrMerger {
         val flows: List<GpuImage?>,
         val alignmentStats: List<FrameAlignmentStats>,
         val unpackMs: Double,
-        val alignMs: Double
+        val alignMs: Double,
+        /** See [BurstNoise]. */
+        val noise: FloatArray
     ) : AutoCloseable {
         override fun close() {
             for (f in flows) if (f != null && !f.isClosed) f.close()
@@ -174,9 +178,7 @@ object RawHdrMerger {
         val gridH = max(1, (quadH + TILE_STEP_QUAD - 1) / TILE_STEP_QUAD)
         val refFrame = frames[refIdx]
         val refExp = refFrame.meta.exposureProduct()
-        val np = refFrame.meta.effectiveNoiseProfile()
-        val meanNoiseS = 0.25f * (np[0] + np[2] + np[4] + np[6])
-        val meanNoiseO = 0.25f * (np[1] + np[3] + np[5] + np[7])
+        val noise = NoiseOfBurst(refFrame)
         var unpackNs = 0L
         var alignNs = 0L
         val flows = arrayOfNulls<GpuImage>(frames.size)
@@ -201,10 +203,9 @@ object RawHdrMerger {
                     altL0.use {
                         val altPyr = buildPyramid(gpu, altL0)
                         try {
-                            flows[z] = align4LevelAndSubpix(
-                                gpu, refPyr, altPyr, refPlanes, altPlanes, gridW, gridH, quadW, quadH,
-                                evScale, meanNoiseS, meanNoiseO
-                            )
+                            flows[z] = noise.learn(gpu, frames[z], refPlanes, altPlanes, evScale) { s, o ->
+                                align4LevelAndSubpix(gpu, refPyr, altPyr, refPlanes, altPlanes, gridW, gridH, quadW, quadH, evScale, s, o)
+                            }
                         } finally {
                             for (lvl in 1 until altPyr.size) altPyr[lvl].close()
                         }
@@ -214,12 +215,39 @@ object RawHdrMerger {
                 alignNs += System.nanoTime() - t
             }
             done = true
-            return BurstFlows(refIdx, flows.toList(), stats, unpackNs / 1e6, alignNs / 1e6)
+            return BurstFlows(refIdx, flows.toList(), stats, unpackNs / 1e6, alignNs / 1e6, noise.profile)
         } finally {
             for (img in held) if (!img.isClosed) img.close()
             if (!done) for (f in flows) f?.close()
             gpu.trimPool(0L)
         }
+    }
+
+    /** The noise of a burst around [ref]: a guess until the first frame that can be compared with it was aligned. */
+    internal class NoiseOfBurst(private val ref: RawFrame) {
+        var profile = BurstNoise.promised(ref)
+            private set
+        private var isMeasured = false
+
+        /** Shift of [frame] from [align], which gets the mean noise of the planes. The frame that shows the real noise is aligned again with it. */
+        fun learn(gpu: Gpu, frame: RawFrame, refPlanes: GpuImage, planes: GpuImage, exposure: Float, align: (Float, Float) -> GpuImage): GpuImage {
+            fun run() = profile.let { p -> align((p[0] + p[2] + p[4] + p[6]) / 4, (p[1] + p[3] + p[5] + p[7]) / 4) }
+            val flow = run()
+            if (isMeasured || !BurstNoise.comparable(ref, frame)) return flow
+            val found = try {
+                BurstNoise.measure(gpu, refPlanes, planes, flow, exposure)
+            } catch (t: Throwable) {
+                flow.close()
+                throw t
+            } ?: return flow
+            flow.close()
+            profile = found
+            isMeasured = true
+            Log.i(TAG, "noise at ISO %.0f: measured %s, the phone says %s".format(ref.meta.iso, profile.told(), ref.meta.effectiveNoiseProfile().told()))
+            return run()
+        }
+
+        private fun FloatArray.told() = "S %.2e O %.2e".format((this[0] + this[2] + this[4] + this[6]) / 4, (this[1] + this[3] + this[5] + this[7]) / 4)
     }
 
     internal fun exposureScale(refExp: Double, altExp: Double): Float =
@@ -318,9 +346,7 @@ object RawHdrMerger {
             val refMeta = frames[refIdx].meta
             // Raw sensor exposure product (excludes post-RAW digital boost!)
             val refExp = refMeta.exposureProduct()
-            val noiseProf = shiftedNoiseProfile(refMeta.effectiveNoiseProfile(), frames[refIdx].activeArray.left, frames[refIdx].activeArray.top)
-            val meanNoiseS = 0.25f * (noiseProf[0] + noiseProf[2] + noiseProf[4] + noiseProf[6])
-            val meanNoiseO = 0.25f * (noiseProf[1] + noiseProf[3] + noiseProf[5] + noiseProf[7])
+            val noise = NoiseOfBurst(frames[refIdx])
 
             // Step 2: Build 4-level Gaussian pyramid for reference (L0, L1, L2, L3)
             val tPyr = System.nanoTime()
@@ -352,20 +378,9 @@ object RawHdrMerger {
                         val tA = System.nanoTime()
                         val altPyr = if (flows == null) buildPyramid(gpu, altL0) else emptyList()
                         val flowSubpix = flows?.flows?.get(z) ?: try {
-                            align4LevelAndSubpix(
-                                gpu = gpu,
-                                refPyr = refPyr,
-                                altPyr = altPyr,
-                                refPlanes = rPlanes,
-                                altPlanes = altPlanes,
-                                gridW = gridW,
-                                gridH = gridH,
-                                quadW = quadW,
-                                quadH = quadH,
-                                evScale = evScale,
-                                meanNoiseS = meanNoiseS,
-                                meanNoiseO = meanNoiseO
-                            )
+                            noise.learn(gpu, altFrame, rPlanes, altPlanes, evScale) { s, o ->
+                                align4LevelAndSubpix(gpu, refPyr, altPyr, rPlanes, altPlanes, gridW, gridH, quadW, quadH, evScale, s, o)
+                            }
                         } finally {
                             for (lvl in 1 until altPyr.size) altPyr[lvl].close()
                         }
@@ -378,6 +393,7 @@ object RawHdrMerger {
                             }
 
                             val tM = System.nanoTime()
+                            val noiseProf = flows?.noise ?: noise.profile
                             gpu.dispatch(
                                 shader = "raw_merge_pair.comp",
                                 out = listOf(accSumOut, accWOut),

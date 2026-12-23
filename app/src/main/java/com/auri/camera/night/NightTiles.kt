@@ -37,6 +37,8 @@ internal class NightTiles(private val gpu: Gpu, anchor: GpuImage, toAnchor: SRMa
         /** Mean of [trust]. */
         val coverage: Float
     ) : AutoCloseable {
+        val isUseful get() = quality >= MIN_QUALITY && coverage >= MIN_COVERAGE
+
         override fun close() = listOf(flow, trust, gains).forEach { it.close() }
     }
 
@@ -224,6 +226,11 @@ internal class NightTiles(private val gpu: Gpu, anchor: GpuImage, toAnchor: SRMa
     companion object {
         /** Half-size pixels. */
         const val TILE = 16
+        /** Frames below these are another scene or blurred beyond use. */
+        private const val MIN_QUALITY = 0.2f
+        private const val MIN_COVERAGE = 0.08f
+        /** Furthest shift of a tile in photo pixels, and the reach of the interpolation. */
+        const val REACH = 68
         private const val LEVELS = 4
     }
 }

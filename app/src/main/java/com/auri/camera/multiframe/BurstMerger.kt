@@ -10,8 +10,10 @@ import android.util.Log
 import com.auri.camera.engine.GradeSource
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
+import com.auri.camera.gpu.GpuBuffer
 import com.auri.camera.gpu.GpuException
 import com.auri.camera.gpu.GpuImage
+import com.auri.camera.night.NightTiles
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
@@ -55,8 +57,9 @@ class MergedPhoto internal constructor(
 }
 
 /**
- * Multi-frame merge for HQ, HQ RAW and Ultra Pixel (`mergeMultiFrameCI`): picks the anchor, aligns every frame to it and
- * fuses them strip by strip, at native size or as a true 2x super-resolution picture.
+ * Multi-frame merge for HQ and Ultra Pixel (`mergeMultiFrameCI`): picks the anchor, aligns every frame to it and
+ * fuses them strip by strip, at native size or as a true 2x super-resolution picture. At native size each tile finds its own
+ * shift and the limits come from the noise of the burst ([NightTiles]); iOS has one shift and fixed limits.
  */
 class BurstMerger(private val cacheDir: File) {
 
@@ -85,31 +88,48 @@ class BurstMerger(private val cacheDir: File) {
         val scale = upscale * min(1.0, MAX_EDGE / max(1.0, max(w, h) * upscale))
         val superRes = upscale >= 1.5 && !linear && max(w, h) * 2 <= MAX_EDGE + 2
 
-        val aligned = ArrayList<AlignedFrame>()
-        if (others.isNotEmpty()) anchor.rows(gpu, 0, h).use { base ->
-            val ev = FrameAligner.proxyEv(gpu, base)
-            val useProxy = linear || ev > 0.1f
-            fun view(image: GpuImage) = if (useProxy) AlignFrame(image, ev) else AlignFrame(image, rollOff = false)
-            val reference = view(base)
-            val baseMean = FrameAligner.meanLinearLuma(gpu, base)
-            for (i in others) frames[i].rows(gpu, 0, frames[i].height).use { image ->
-                val found = FrameAligner.solve(gpu, reference, view(image), iso) ?: return@use
-                val mean = FrameAligner.meanLinearLuma(gpu, image, found.anchorToMoving)
-                var gain = (baseMean / max(mean, 1e-4f)).coerceIn(0.84f, 1.20f)
-                if (abs(gain - 1f) < 0.025f) gain = 1f
-                val q = min(1f, sharp[i] / sharpest)
-                aligned += AlignedFrame(frames[i], found.anchorToMoving, gain, max(0.45f, q * q))
-            }
-        }
+        val factor = if (abs(scale - 1) > 0.01) scale else 1.0
 
-        if (superRes && aligned.isNotEmpty()) {
-            try {
-                return SuperResEngine.merge2x(gpu, anchor, aligned, iso, cacheDir)
-            } catch (e: GpuException) {
-                Log.w(TAG, "2x merge failed, using the resampling merge", e)
+        val aligned = ArrayList<AlignedFrame>()
+        try {
+            if (others.isNotEmpty()) anchor.rows(gpu, 0, h).use { base ->
+                val ev = FrameAligner.proxyEv(gpu, base)
+                val useProxy = linear || ev > 0.1f
+                fun view(image: GpuImage) = if (useProxy) AlignFrame(image, ev) else AlignFrame(image, rollOff = false)
+                val reference = view(base)
+                val baseMean = FrameAligner.meanLinearLuma(gpu, base)
+                val tiles = if (factor == 1.0 && !superRes) NightTiles(gpu, base, SRMatrix.IDENTITY, w, h) else null
+                tiles.use {
+                    for (i in others) frames[i].rows(gpu, 0, frames[i].height).use { image ->
+                        val found = FrameAligner.solve(gpu, reference, view(image), iso) ?: return@use
+                        if (tiles != null) {
+                            val match = tiles.match(image, found.anchorToMoving)
+                            Log.d(TAG, "frame $i: quality %.2f, coverage %.2f, exposure %.2f".format(match.quality, match.coverage, match.gain))
+                            // A blurred frame still helps on flat walls, but should not soften the detail of the others
+                            if (match.isUseful) aligned += AlignedFrame(frames[i], found.anchorToMoving, match.gain, match.quality * match.quality, match)
+                            else match.close()
+                            return@use
+                        }
+                        val mean = FrameAligner.meanLinearLuma(gpu, image, found.anchorToMoving)
+                        var gain = (baseMean / max(mean, 1e-4f)).coerceIn(0.84f, 1.20f)
+                        if (abs(gain - 1f) < 0.025f) gain = 1f
+                        val q = min(1f, sharp[i] / sharpest)
+                        aligned += AlignedFrame(frames[i], found.anchorToMoving, gain, max(0.45f, q * q))
+                    }
+                }
             }
+
+            if (superRes && aligned.isNotEmpty()) {
+                try {
+                    return SuperResEngine.merge2x(gpu, anchor, aligned, iso, cacheDir)
+                } catch (e: GpuException) {
+                    Log.w(TAG, "2x merge failed, using the resampling merge", e)
+                }
+            }
+            return resampleMerge(gpu, anchor, aligned, factor, upscale, iso)
+        } finally {
+            aligned.forEach { it.match?.close() }
         }
-        return resampleMerge(gpu, anchor, aligned, if (abs(scale - 1) > 0.01) scale else 1.0, upscale, iso)
     }
 
     /** Warps every frame onto the anchor's grid, enlarges it if asked, and averages what matches. */
@@ -150,6 +170,27 @@ class BurstMerger(private val cacheDir: File) {
             }
         }
 
+        /** Adds output rows `[y0, y0 + count)` of a frame whose tiles were matched. */
+        fun addMatched(f: AlignedFrame, match: NightTiles.Match, y0: Int, count: Int, acc: GpuBuffer) {
+            val map = f.anchorToMoving
+            val rows = SuperResGeometry.movingRows(map, y0 until y0 + count, anchor.width, f.frame.height, NightTiles.REACH) ?: return
+            f.frame.rows(gpu, rows.first, rows.count()).use { source ->
+                gpu.image(outW, count, linear = true).use { moved ->
+                    gpu.dispatch("night_merge.comp", listOf(moved), listOf(source, match.flow, match.trust, match.gains)) {
+                        mat3("uMap", map.toFloats(), transpose = true)
+                        int("uOutY0", y0)
+                        bool("uDecode", !f.frame.linear)
+                        float("uGain", f.gain)
+                        int("uSrcY0", rows.first)
+                        int("uSrcHeight", f.frame.height)
+                    }
+                    gpu.barrier()
+                    gpu.dispatch("mf_add.comp", emptyList(), listOf(moved, acc), (outW + 15) / 16, (count + 15) / 16) { float("uWeight", f.sharpness) }
+                    gpu.barrier()
+                }
+            }
+        }
+
         StripWriter(cacheDir, outW, outH).use { writer ->
             gpu.buffer(outW * STRIP_ROWS * 16).use { acc ->
                 for (y0 in 0 until outH step STRIP_ROWS) {
@@ -170,7 +211,10 @@ class BurstMerger(private val cacheDir: File) {
                     }
                     checkNotNull(aligned(anchor, SRMatrix.IDENTITY, top, bottom)).use { base ->
                         fuse(base, base, null)
-                        for (f in frames) aligned(f.frame, f.anchorToMoving, top, bottom)?.use { fuse(base, it, f) }
+                        for (f in frames) {
+                            if (f.match != null) addMatched(f, f.match, y0, y1 - y0, acc)
+                            else aligned(f.frame, f.anchorToMoving, top, bottom)?.use { fuse(base, it, f) }
+                        }
                     }
                     gpu.image(outW, y1 - y0).use { out ->
                         gpu.dispatch("mf_finalize.comp", listOf(out), listOf(acc)) { bool("uRollOff", anchor.linear) }
@@ -188,7 +232,10 @@ class BurstMerger(private val cacheDir: File) {
         }
     }
 
-    internal class AlignedFrame(val frame: BurstFrame, val anchorToMoving: SRMatrix, val gain: Float, val sharpness: Float)
+    /** [sharpness]: how much the frame counts. */
+    internal class AlignedFrame(
+        val frame: BurstFrame, val anchorToMoving: SRMatrix, val gain: Float, val sharpness: Float, val match: NightTiles.Match? = null
+    )
 
     companion object {
         private const val TAG = "BurstMerger"

@@ -327,6 +327,82 @@ class RawPipelineInstrumentedTest {
         assertEquals("GPU sharpest ref index", 1, pickedRef)
     }
 
+    /** As the vivo X300 Pro at ISO 5218, which promises half the noise it has and a tenth in the dark. */
+    @Test
+    fun burstsOfAPhoneThatPromisesTooLittleNoiseStillMerge() {
+        val w = 512
+        val h = 512
+        val s = 2.9e-3
+        val o = 1.05e-5
+        val told = FloatArray(8) { if (it % 2 == 0) 1.35e-3f else 3.9e-7f }
+        val meta = RawMeta(
+            cfa = CfaPattern.BGGR, blackLevel = FloatArray(4) { 64f }, whiteLevel = 1023f, wbGains = FloatArray(4) { 1f },
+            colorCorrectionTransform = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), noiseProfile = told, iso = 5218f
+        )
+        // Dark to bright from left to right, detail in the lower half, and a square that moves on in each frame
+        fun clean(x: Double, y: Double, square: Int?): Double {
+            val base = 0.004 * Math.exp(4.0 * x / w)
+            if (square != null && x >= square && x < square + 40 && y >= 60 && y < 100) return base * 2.2
+            return if (y < h / 2) base else base * (1 + 0.25 * sin(x * 0.35) * cos(y * 0.28))
+        }
+        fun burst(square: Boolean) = List(5) { i ->
+            val r = Random(70L + i)
+            val (dx, dy) = listOf(0.0 to 0.0, 3.4 to -2.2, 5.1 to 1.3, -2.7 to 4.6, 7.9 to 6.2)[i]
+            RawReferenceCpu.packSyntheticFrame(w, h, CfaPattern.BGGR, RawFormat.RAW16, meta) { x, y, _, _ ->
+                val v = clean(x + dx, y + dy, if (square) 200 + 60 * i else null)
+                (v + r.nextGaussian() * sqrt(s * v + o)).toFloat()
+            }
+        }
+        fun merged(frames: List<RawFrame>) = GpuContext.stills.run {
+            RawHdrMerger.mergeBurst(this, frames, preferredRefIndex = 0).use { m -> downloadFloats(m.bayerR32f) }
+        }
+
+        val still = burst(false)
+        val measured = GpuContext.stills.run { RawHdrMerger.alignBurst(this, still, 0).use { it.noise } }
+        for (c in 0..3) for (x in doubleArrayOf(0.01, 0.05, 0.15)) {
+            assertEquals("noise of plane $c at $x", 1.0, (measured[c * 2] * x + measured[c * 2 + 1]) / (s * x + o), 0.25)
+        }
+
+        fun error(p: FloatArray): Double {
+            var sum = 0.0
+            var n = 0
+            for (y in 24 until h - 24) for (x in 24 until w - 24) {
+                val v = clean(x.toDouble(), y.toDouble(), null)
+                val e = p[(y * w + x) * 4] - v
+                sum += e * e / (s * v + o)
+                n++
+            }
+            return sum / n
+        }
+        val photo = merged(still)
+        val frames = error(merged(still.take(1))) / error(photo)
+        android.util.Log.i("AuriRaw", "[TEST] five frames act like $frames, noise ${measured.toList()}")
+        assertTrue("five frames act like $frames", frames > 4.6)
+        // Refusing bright pixels more often than dark ones would darken shadows
+        var dark = 0.0
+        var expectedDark = 0.0
+        for (y in 24 until h - 24) for (x in 24 until 200) {
+            dark += photo[(y * w + x) * 4]
+            expectedDark += clean(x.toDouble(), y.toDouble(), null)
+        }
+        assertEquals("brightness of shadows", 1.0, dark / expectedDark, 0.012)
+
+        val moving = merged(burst(true))
+        // Where the square is in the other frames only
+        var ghost = 0.0
+        for (i in 1..4) {
+            var sum = 0.0
+            var expected = 0.0
+            for (y in 66 until 90) for (x in 200 + 60 * i + 10 until 200 + 60 * i + 26) if (x < w - 24) {
+                sum += moving[(y * w + x) * 4]
+                expected += clean(x.toDouble(), y.toDouble(), null)
+            }
+            if (expected > 0) ghost = max(ghost, abs(sum / expected - 1))
+        }
+        android.util.Log.i("AuriRaw", "[TEST] ghost $ghost of a square 1.2 times brighter than its ground")
+        assertTrue("ghost $ghost", ghost < 0.08)
+    }
+
     @Test
     fun allFourStylesDngFromStorageAndStripParityOnGpu() {
         val w = 256

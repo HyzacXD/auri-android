@@ -145,7 +145,7 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
 
     private fun merge(gpu: Gpu, image: GpuImage, map: SRMatrix): Boolean = checkNotNull(tiles).match(image, map).use { match ->
         Log.d("AuriNight", "frame ${frameCount + 1}: quality %.2f, coverage %.2f, exposure %.2f".format(match.quality, match.coverage, match.gain))
-        if (match.quality < MIN_QUALITY || match.coverage < MIN_COVERAGE) return false
+        if (!match.isUseful) return false
         // A blurred frame still helps on flat walls, but should not soften the detail of the others
         val frameWeight = match.quality * match.quality
         for (y0 in 0 until height step STRIP) {
@@ -156,6 +156,8 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
                     int("uOutY0", y0)
                     bool("uDecode", !image.linear)
                     float("uGain", match.gain)
+                    int("uSrcY0", 0)
+                    int("uSrcHeight", image.height)
                 }
                 gpu.barrier()
                 gpu.downloadFloats(it)
@@ -294,7 +296,5 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
         private const val MAX_IN_MEMORY = 3_000_000
         private const val STRIP = 256
         /** Below these a frame shows something else than the anchor, or nothing at all. */
-        private const val MIN_QUALITY = 0.2f
-        private const val MIN_COVERAGE = 0.08f
     }
 }
