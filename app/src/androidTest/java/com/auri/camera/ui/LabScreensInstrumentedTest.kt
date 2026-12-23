@@ -224,7 +224,12 @@ class LabScreensInstrumentedTest {
         val photos = hasContentDescription("Photo,", substring = true)
         fun count() = rule.onAllNodes(photos).fetchSemanticsNodes().size
         waitFor { count() == 3 }
+        val still = hasContentDescription("Photo, still developing")
+        store.beginDeveloping("new", scene(120, 90))
+        waitFor { rule.onAllNodes(still).fetchSemanticsNodes().size == 1 }
         shot("album")
+        store.endDeveloping("new")
+        waitFor { count() == 3 }
         rule.onNodeWithText("Night").performClick()
         assertEquals(1, count())
         rule.onNodeWithText("All").performClick()

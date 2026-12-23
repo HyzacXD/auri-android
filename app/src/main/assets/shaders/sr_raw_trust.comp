@@ -1,0 +1,82 @@
+#version 310 es
+// How far each place of the first frame may trust another one. Allowed is what the noise explains, and a difference as
+// large as the detail around: frames that sit a fraction of a pixel apart differ there without anything having moved.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uFirst;   // guides, see sr_raw_guide
+layout(binding = 1) uniform highp sampler2D uOther;   // filtered
+layout(binding = 2) uniform highp sampler2D uFlow;
+layout(binding = 3) uniform highp sampler2D uLscMap; // (R, G_even, G_odd, B)
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uTileStepQ;
+uniform int uFirstY0;      // rows of the photo at which the strips begin
+uniform int uOtherY0;
+uniform int uHeight;       // of the photo
+uniform float uLift;
+uniform vec3 uNoiseS;      // of the camera colours after white balance
+uniform vec3 uNoiseO;
+uniform int uHasLsc;       // brightened corners are noisier
+uniform ivec2 uLscSize;
+uniform vec2 uLscOrigin;
+uniform vec2 uLscSpacing;
+
+// Shift of a place of the first frame in this frame, in pixels, from the tile grid of the aligner (half pixels there)
+vec2 shiftAt(vec2 p) {
+    vec2 g = (p + 0.5) / (2.0 * float(uTileStepQ)) - 0.5;
+    vec2 f = floor(g);
+    vec2 t = g - f;
+    ivec2 last = textureSize(uFlow, 0) - 1;
+    ivec2 a = clamp(ivec2(f), ivec2(0), last);
+    ivec2 b = clamp(ivec2(f) + 1, ivec2(0), last);
+    vec2 aa = texelFetch(uFlow, a, 0).xy;
+    vec2 ba = texelFetch(uFlow, ivec2(b.x, a.y), 0).xy;
+    vec2 ab = texelFetch(uFlow, ivec2(a.x, b.y), 0).xy;
+    vec2 bb = texelFetch(uFlow, b, 0).xy;
+    return 2.0 * mix(mix(aa, ba, t.x), mix(ab, bb, t.x), t.y);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uFirst, 0);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec2 p = vec2(gid + ivec2(0, uFirstY0));
+    vec2 q = p + shiftAt(p);
+    vec2 other = vec2(textureSize(uOther, 0));
+    if (q.x < 0.0 || q.y < 0.0 || q.x > other.x - 1.0 || q.y > float(uHeight) - 1.0) {
+        imageStore(uOut, gid, vec4(0.0));
+        return;
+    }
+    vec3 mean = vec3(0.0);
+    vec3 square = vec3(0.0);
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec3 v = texelFetch(uFirst, clamp(gid + ivec2(i, j), ivec2(0), size - 1), 0).rgb;
+            mean += v;
+            square += v * v;
+        }
+    }
+    mean /= 9.0;
+    vec3 detail = max(square / 9.0 - mean * mean, vec3(0.0));
+    vec3 a = texelFetch(uFirst, gid, 0).rgb;
+    vec3 d = textureLod(uOther, (vec2(q.x, q.y - float(uOtherY0)) + 0.5) / other, 0.0).rgb - a;
+    // Noise of a root is a quarter of the noise over the light; smoothing leaves about a sixth, two frames double it
+    vec3 light = a * a;
+    vec3 k = vec3(1.0);
+    if (uHasLsc != 0) {
+        vec2 at = ((p + 0.5) / vec2(float(size.x), float(uHeight)) - uLscOrigin) / max(uLscSpacing, vec2(1.0e-6));
+        vec4 lsc = textureLod(uLscMap, (clamp(at, vec2(0.0), vec2(uLscSize - 1)) + 0.5) / vec2(uLscSize), 0.0);
+        k = vec3(lsc.r, 0.5 * (lsc.g + lsc.b), lsc.a);
+    }
+    vec3 noise = (uNoiseS * k * max(light - uLift, vec3(0.0)) + uNoiseO * k * k) / (4.0 * light) * 0.32;
+    vec3 off = d * d / (detail + noise);
+    float r = clamp(12.0 * exp(-(off.x + off.y + off.z) / 6.0) - 0.12, 0.0, 1.0);
+    imageStore(uOut, gid, vec4(r, 0.0, 0.0, 0.0));
+}

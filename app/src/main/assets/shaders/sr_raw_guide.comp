@@ -1,0 +1,31 @@
+#version 310 es
+// A smoothed frame as the root of light, for comparing frames. Smoothing removes what differs between two frames of the
+// same scene only because their pixels sit elsewhere: exactly the detail the 2x merge is after.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uFrame;   // demosaiced camera colours, linear
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uGain;
+uniform float uLift;       // keeps the root of dark noise tame
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uFrame, 0);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    const float k[3] = float[3](0.4026, 0.2442, 0.0545);
+    vec3 sum = vec3(0.0);
+    for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+            sum += texelFetch(uFrame, clamp(gid + ivec2(i, j), ivec2(0), size - 1), 0).rgb * (k[abs(i)] * k[abs(j)]);
+        }
+    }
+    imageStore(uOut, gid, vec4(sqrt(max(sum * uGain, vec3(0.0)) + uLift), 1.0));
+}

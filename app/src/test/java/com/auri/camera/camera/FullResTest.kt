@@ -30,15 +30,6 @@ class FullResTest {
     }
 
     @Test
-    fun aSwitchWithoutASizeIsGuessedAtTwiceTheNormalOne() {
-        fun guess(vararg keys: String, sizes: List<Pair<Int, Int>> = normal) = FullRes.Offer(4 / 3.0, keys.toSet(), normalSizes = sizes).guess()
-        assertEquals(full, guess(FullRes.MEDIATEK_NAME))
-        assertEquals("no switch", null, guess())
-        assertEquals("a listed size needs no guess", null, guess(FullRes.MEDIATEK_NAME, sizes = normal + full))
-        assertEquals("sensor without joined pixels", null, guess(FullRes.MEDIATEK_NAME, sizes = listOf(1600 to 1200)))
-    }
-
-    @Test
     fun theLargestPictureThatFitsAndHasTheSensorsShape() {
         val sizes = listOf(16384 to 12288, 8192 to 4608, 8192 to 6144, 8000 to 6000, 9000 to 5062)
         assertEquals(listOf(Way.ANDROID to full), ways(fullSizes = sizes, mode = true))

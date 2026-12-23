@@ -206,6 +206,7 @@ internal class StripWriter(directory: File, private val width: Int, private val 
     private val canvas: Canvas
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC) }
     private var y = 0
+    private var filled = 0L
 
     init {
         val k = min(1.0, BurstMerger.LAB_EDGE.toDouble() / max(width, height))
@@ -215,18 +216,27 @@ internal class StripWriter(directory: File, private val width: Int, private val 
         canvas = Canvas(lab)
     }
 
-    /** Takes over [part]. */
+    /** Takes over [part], the next rows. */
     fun append(part: Bitmap) {
-        checkNotNull(image).write(part, y)
-        val top = (y.toDouble() * lab.height / height).roundToInt()
-        val bottom = ((y + part.height).toDouble() * lab.height / height).roundToInt()
-        canvas.drawBitmap(part, null, Rect(0, top, lab.width, max(top + 1, bottom)), paint)
-        y += part.height
+        val rows = part.height
+        place(part, 0, y)
+        y += rows
+    }
+
+    /** Takes over [part], whose top left corner belongs at ([x], [y]). The parts must cover the picture without overlap. */
+    fun place(part: Bitmap, x: Int, y: Int) {
+        checkNotNull(image).write(part, x, y)
+        fun small(v: Int, full: Int, to: Int) = (v.toDouble() * to / full).roundToInt()
+        val left = small(x, width, lab.width)
+        val top = small(y, height, lab.height)
+        val right = max(left + 1, small(x + part.width, width, lab.width))
+        canvas.drawBitmap(part, null, Rect(left, top, right, max(top + 1, small(y + part.height, height, lab.height))), paint)
+        filled += part.width.toLong() * part.height
         part.recycle()
     }
 
     fun finish(alignedCount: Int, sharpness: Float, radius: Float): MergedPhoto {
-        check(y == height) { "$y of $height rows" }
+        check(filled == width.toLong() * height) { "$filled pixels of ${width}x$height" }
         return MergedPhoto(checkNotNull(image), lab, alignedCount, sharpness, radius).also { image = null }
     }
 

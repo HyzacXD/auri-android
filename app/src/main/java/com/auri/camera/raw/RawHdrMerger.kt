@@ -128,13 +128,7 @@ object RawHdrMerger {
         var bestIdx = 0
         var bestScore = -1.0
         for (i in frames.indices) {
-            val f = frames[i]
-            val h = f.activeHeight
-            val roiTop = ((h * 2) / 10) and 1.inv()
-            val roiH = max(2, ((h * 6) / 10) and 1.inv())
-            val (planes, lumaL0) = unpackToPlanes(gpu, f, sliceActiveRowStart = roiTop, sliceActiveRows = roiH, evScale = 1.0f, emitLuma = true)
-            planes.close()
-            val score = lumaL0.use { computeSharpness(gpu, it, useFullHeight = true) }
+            val score = sharpness(gpu, frames[i])
             if (score > bestScore) {
                 bestScore = score
                 bestIdx = i
@@ -142,6 +136,16 @@ object RawHdrMerger {
         }
         gpu.trimPool(0L)
         return bestIdx
+    }
+
+    /** Gradient energy over the central 60% ROI, relative to the brightness. */
+    internal fun sharpness(gpu: Gpu, frame: RawFrame): Double {
+        val h = frame.activeHeight
+        val roiTop = ((h * 2) / 10) and 1.inv()
+        val roiH = max(2, ((h * 6) / 10) and 1.inv())
+        val (planes, lumaL0) = unpackToPlanes(gpu, frame, sliceActiveRowStart = roiTop, sliceActiveRows = roiH, evScale = 1.0f, emitLuma = true)
+        planes.close()
+        return lumaL0.use { computeSharpness(gpu, it, useFullHeight = true) }
     }
 
     /** Whole-image tile flows, one per frame (`null` for the reference). Strips share them so every strip sees the same motion. */
@@ -218,7 +222,7 @@ object RawHdrMerger {
         }
     }
 
-    private fun exposureScale(refExp: Double, altExp: Double): Float =
+    internal fun exposureScale(refExp: Double, altExp: Double): Float =
         if (altExp > 1e-12 && refExp > 1e-12) (refExp / altExp).toFloat().coerceIn(0.125f, 8.0f) else 1.0f
 
     /**
@@ -584,28 +588,37 @@ object RawHdrMerger {
                 prevLevelW = rLvl.width
             }
 
-            val subpixFlow = gpu.image(gridW, gridH, Fmt.RGBA32F, linear = true)
-            try {
-                gpu.dispatch(
-                    shader = "raw_align_subpix.comp",
-                    out = listOf(subpixFlow),
-                    inputs = listOf(refPlanes, altPlanes, prevFlow!!)
-                ) {
-                    ivec2("uGridSize", gridW, gridH)
-                    ivec2("uQuadSize", quadW, quadH)
-                    int("uTileStepQ", TILE_STEP_QUAD)
-                    float("uEvScale", evScale)
-                    float("uNoiseS", meanNoiseS)
-                    float("uNoiseO", meanNoiseO)
-                }
-                gpu.barrier()
-                return subpixFlow
-            } catch (t: Throwable) {
-                subpixFlow.close()
-                throw t
-            }
+            return refineTiles(gpu, refPlanes, altPlanes, prevFlow!!, evScale, meanNoiseS, meanNoiseO)
         } finally {
             prevFlow?.close()
+        }
+    }
+
+    /**
+     * Sub-pixel shift of every tile, at most 1.25 quads from [start]: `(x, y, error, 1 if the tile has detail)` in quads.
+     */
+    internal fun refineTiles(
+        gpu: Gpu, refPlanes: GpuImage, altPlanes: GpuImage, start: GpuImage, evScale: Float, meanNoiseS: Float, meanNoiseO: Float
+    ): GpuImage {
+        val flow = gpu.image(start.width, start.height, Fmt.RGBA32F, linear = true)
+        try {
+            gpu.dispatch(
+                shader = "raw_align_subpix.comp",
+                out = listOf(flow),
+                inputs = listOf(refPlanes, altPlanes, start)
+            ) {
+                ivec2("uGridSize", start.width, start.height)
+                ivec2("uQuadSize", refPlanes.width, refPlanes.height)
+                int("uTileStepQ", TILE_STEP_QUAD)
+                float("uEvScale", evScale)
+                float("uNoiseS", meanNoiseS)
+                float("uNoiseO", meanNoiseO)
+            }
+            gpu.barrier()
+            return flow
+        } catch (t: Throwable) {
+            flow.close()
+            throw t
         }
     }
 

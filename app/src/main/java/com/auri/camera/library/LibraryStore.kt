@@ -77,6 +77,20 @@ class LibraryStore internal constructor(root: File, private val options: () -> O
     /** Photos still being written. */
     val pendingSaves: StateFlow<Int> = _pendingSaves.asStateFlow()
 
+    /** A photo that is still being processed. Lives in memory only: if the app ends, so does the photo. */
+    class Developing(val id: String, val preview: Bitmap?)
+
+    private val _developing = MutableStateFlow<List<Developing>>(emptyList())
+    /** Newest first. The finished photo has the same id; until [endDeveloping] both may be there. */
+    val developing: StateFlow<List<Developing>> = _developing.asStateFlow()
+
+    fun beginDeveloping(id: String, preview: Bitmap?) {
+        if (options().enabled) _developing.update { listOf(Developing(id, preview)) + it }
+    }
+
+    /** Takes effect after the saves asked for before, so the photo is there when its placeholder goes. */
+    fun endDeveloping(id: String): Job = scope.launch { _developing.update { all -> all.filter { it.id != id } } }
+
     init {
         scope.launch {
             try {
@@ -93,10 +107,11 @@ class LibraryStore internal constructor(root: File, private val options: () -> O
 
     /**
      * Stores the ungraded picture of a capture. Returns at once unless several saves are waiting already; then it waits,
-     * so that a burst cannot pile up full-size pictures in memory. Bitmaps must not be recycled before the save is done.
+     * so that a burst cannot pile up full-size pictures in memory. [id]: of its placeholder, see [developing]. Bitmaps must not be recycled before the save is done.
      */
     suspend fun saveCapture(
-        master: Master, graded: Bitmap, params: RenderParams, exif: ExifMetadata, mode: CaptureMode, algo: NormalAlgo, dng: ByteArray?
+        master: Master, graded: Bitmap, params: RenderParams, exif: ExifMetadata, mode: CaptureMode, algo: NormalAlgo, dng: ByteArray?,
+        id: String? = null
     ) {
         val options = options()
         if (!options.enabled) return
@@ -111,7 +126,7 @@ class LibraryStore internal constructor(root: File, private val options: () -> O
         _pendingSaves.update { it + 1 }
         val job = scope.launch {
             try {
-                insert(master, graded, EditRecipe.of(p), exif, AssetSource.CAMERA, mode, algo, dng.takeIf { options.keepDng })
+                insert(master, graded, EditRecipe.of(p), exif, AssetSource.CAMERA, mode, algo, dng.takeIf { options.keepDng }, id)
             } catch (e: Exception) {
                 Log.e(TAG, "could not save a capture", e)
             } finally {
@@ -144,9 +159,9 @@ class LibraryStore internal constructor(root: File, private val options: () -> O
 
     private fun insert(
         master: Master, thumbSource: Bitmap, recipe: EditRecipe, exif: ExifMetadata, source: AssetSource, mode: CaptureMode,
-        algo: NormalAlgo, dng: ByteArray?
+        algo: NormalAlgo, dng: ByteArray?, wantedId: String? = null
     ): AuriAsset {
-        val id = UUID.randomUUID().toString()
+        val id = wantedId ?: UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val dir = files.folder(id)
         if (!dir.mkdirs()) throw IOException("no folder for a new photo")

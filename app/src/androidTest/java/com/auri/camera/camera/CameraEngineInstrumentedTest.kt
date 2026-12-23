@@ -117,7 +117,7 @@ class CameraEngineInstrumentedTest {
         engine.triggerCapture(m)
         val p = await("$m photo", ms, engine.lastPhoto) { it !== before }!!
         await("$m finished", 10_000, engine.capture) { !it.isCapturing }
-        Log.i(TAG, "[TEST] $m ${p.master!!.width}x${p.master!!.height} in ${System.currentTimeMillis() - t} ms, ${p.exif.specLine}, toasts $toasts")
+        Log.i(TAG, "[TEST] $m ${p.master?.width}x${p.master?.height} in ${System.currentTimeMillis() - t} ms, ${p.exif.specLine}, toasts $toasts")
         return p
     }
 
@@ -164,12 +164,12 @@ class CameraEngineInstrumentedTest {
     fun fullResolutionTestSurvivesARefusalAndTellsTheSizes() {
         useCamera(front = false)
         try {
-            // A size the camera does not list, as on phones that name a switch but no size for it
-            FullRes.simulated = listOf(FullRes(FullRes.Way.LISTED, android.util.Size(8192, 6144), isGuess = true))
+            // A size that the camera does not deliver
+            FullRes.simulated = listOf(FullRes(FullRes.Way.LISTED, android.util.Size(8192, 6144)))
             engine.testFullRes()
             val told = await("result", 40_000, engine.fullResTest) { it != null && !it.startsWith("Testing") }!!
             Log.i(TAG, "[TEST] $told")
-            assertTrue(told, told.startsWith("NO  LISTED 8192x6144 (not listed)") && "Largest listed: JPEG" in told)
+            assertTrue(told, told.startsWith("NO  LISTED 8192x6144") && "Largest listed: JPEG" in told)
         } finally {
             FullRes.simulated = null
         }
@@ -247,12 +247,17 @@ class CameraEngineInstrumentedTest {
             assertSameView(algo.name, p.master!!, now)
         }
         assertTrue(toasts.toString(), toasts.isEmpty())
+        val names = galleryNames()
+        assertEquals(names.toString(), 3, names.count { it.endsWith(".jpg") })
+        assertEquals(names.toString(), 1, names.count { it.endsWith(".dng") })
+    }
+
+    private fun galleryNames(): List<String> {
         val names = ArrayList<String>()
         context.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null, null
         )!!.use { while (it.moveToNext()) if (it.getString(1) == context.packageName) names += it.getString(0) }
-        assertEquals(names.toString(), 3, names.count { it.endsWith(".jpg") })
-        assertEquals(names.toString(), 1, names.count { it.endsWith(".dng") })
+        return names
     }
 
     private fun save(name: String, b: Bitmap) {
@@ -277,6 +282,24 @@ class CameraEngineInstrumentedTest {
         save("hq_raw", p.picture)
         assertSameView("hq raw", p.master!!, seen)
         toast(Regex("^HQ RAW: Fused 3/3 16-bit"))
+        settings.setSaveToAuriLibrary(true)
+        val library = LibraryStore.getInstance(context, settings)
+        val known = library.assets.value.map { it.id }.toSet()
+        val seenWaiting = java.util.Collections.synchronizedSet(HashSet<String>())
+        val watch = scope.launch(kotlinx.coroutines.Dispatchers.IO) { library.developing.collect { all -> seenWaiting += all.map { it.id } } }
+        val large = shoot(CaptureMode.UP, 180_000)
+        watch.cancel()
+        save("up_raw", large.picture)
+        toast(Regex("^Ultra Pixel: Merged [1-6]/6 RAW frames"))
+        await("placeholder gone", 10_000, library.developing) { it.isEmpty() }
+        val new = library.assets.value.map { it.id }.filter { it !in known }
+        val saved = library.asset(new.single())!!
+        val master = library.loadMaster(saved)!!
+        runBlocking { library.delete(new.toSet()).join() }
+        assertSameView("raw ultra pixel", master, seen)
+        assertEquals(p.master!!.width * 2, master.width)
+        assertEquals("one photo, in the place of its placeholder", seenWaiting.toList(), new)
+        assertEquals("the gallery gets finished photos only", 2, galleryNames().size)
     }
 
     @Test

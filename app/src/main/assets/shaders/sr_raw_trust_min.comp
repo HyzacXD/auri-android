@@ -1,0 +1,26 @@
+#version 310 es
+// The least trust around: the rim of a moving thing goes with the thing.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uTrust;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 last = textureSize(uTrust, 0) - 1;
+    if (gid.x > last.x || gid.y > last.y) {
+        return;
+    }
+    float r = 1.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            r = min(r, texelFetch(uTrust, clamp(gid + ivec2(i, j), ivec2(0), last), 0).x);
+        }
+    }
+    imageStore(uOut, gid, vec4(r, 0.0, 0.0, 0.0));
+}

@@ -27,7 +27,7 @@ internal object HardwareReport {
             val i = t.info
             val via = if (route != null && route.zoomAtNative != 1.0) " (through logical id)" else ""
             appendLine(String.format(Locale.US, "Sensor: id %s%s · f/%.1f · ISO %.0f–%.0f", i.id, via, i.aperture, i.limits.minIso, i.limits.maxIso))
-            appendLine("Max Photo Resolution: ${t.fullRes.firstOrNull { !it.isGuess }?.size ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
+            appendLine("Max Photo Resolution: ${t.fullRes.firstOrNull()?.size ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
             appendLine("Full resolution: $fullRes")
             appendLine("RAW DNG: ${if (i.hasRaw) "Yes" else "No"} · Manual exposure: ${if (i.hasManualSensor) "Yes" else "No"} · OIS: ${if (i.hasOis) "Yes" else "No"}")
         }
@@ -81,7 +81,7 @@ internal object HardwareReport {
             val map = c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
             for ((name, format) in FORMATS) map?.getOutputSizes(format)?.let { appendLine("  $name ${it.take(6).joinToString(" ")}") }
             map?.getOutputSizes(SurfaceTexture::class.java)?.let { appendLine("  viewfinder ${it.take(6).joinToString(" ")}") }
-            appendLine("  full resolution " + t.fullRes.joinToString(" · ") { "${it.way} ${it.size}${if (it.isGuess) " (not listed)" else ""}" }.ifEmpty { "none" })
+            appendLine("  full resolution " + t.fullRes.joinToString(" · ") { "${it.way} ${it.size}" }.ifEmpty { "none" })
             for (line in sizes(t) + makersValues(t)) appendLine("  $line")
             appendLine("  " + makersKeys(t))
             if (Build.VERSION.SDK_INT >= 29) c[CameraCharacteristics.SCALER_MANDATORY_STREAM_COMBINATIONS]?.let { appendLine("  ${it.size} guaranteed stream combinations") }

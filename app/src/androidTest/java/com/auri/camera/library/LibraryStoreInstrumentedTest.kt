@@ -100,6 +100,31 @@ class LibraryStoreInstrumentedTest {
     }
 
     @Test
+    fun aPhotoTakesThePlaceOfItsPlaceholder() = runBlocking {
+        val store = open()
+        val one = java.util.UUID.randomUUID().toString()
+        store.beginDeveloping(one, picture(20, 20, Color.RED))
+        store.beginDeveloping("two", null)
+        assertEquals(listOf("two", one), store.developing.value.map { it.id })
+        store.saveCapture(
+            LibraryStore.Master.Image(picture(800, 600, Color.RED)), picture(400, 300, Color.GREEN), RenderParams(), exif, CaptureMode.UP,
+            NormalAlgo.HARDWARE_ISP, null, one
+        )
+        store.endDeveloping(one).join()
+        assertEquals("in place before the placeholder goes", listOf(one), store.assets.value.map { it.id })
+        assertEquals(listOf("two"), store.developing.value.map { it.id })
+        // Its photo was lost
+        store.endDeveloping("two").join()
+        assertTrue(store.developing.value.isEmpty())
+        val again = open()
+        assertEquals(listOf(one), again.assets.value.map { it.id })
+        assertTrue(again.developing.value.isEmpty())
+        options = LibraryStore.Options(enabled = false, keepDng = true, capGigabytes = 0.0)
+        store.beginDeveloping("three", null)
+        assertTrue("nothing will come", store.developing.value.isEmpty())
+    }
+
+    @Test
     fun settingsAreFollowed() = runBlocking {
         val store = open()
         options = LibraryStore.Options(enabled = false, keepDng = true, capGigabytes = 0.0)

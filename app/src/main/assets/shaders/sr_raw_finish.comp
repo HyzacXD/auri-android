@@ -1,0 +1,57 @@
+#version 310 es
+// The merged 2x strip in camera colours. Where nothing but the first frame may be used, its demosaiced picture is enlarged:
+// on its own its measured colours are too far apart.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uFirst;   // demosaiced camera colours, linear, rows from uFirstY0 on
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+layout(std430, binding = 0) readonly buffer Sums { vec4 sums[]; };
+layout(std430, binding = 1) readonly buffer Weights { vec4 weights[]; };
+
+uniform int uOutY0;
+uniform int uFirstY0;
+
+vec4 cubic(float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+    return vec4(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 outSize = imageSize(uOut);
+    if (gid.x >= outSize.x || gid.y >= outSize.y) {
+        return;
+    }
+    int idx = gid.y * outSize.x + gid.x;
+    vec4 w = weights[idx];
+    vec3 c = sums[idx].rgb / max(w.rgb, vec3(1.0e-5));
+    float alone = 1.0 - smoothstep(1.0, 1.6, sums[idx].a / max(w.a, 1.0e-5));
+    if (alone > 0.001) {
+        ivec2 size = textureSize(uFirst, 0);
+        vec2 p = (vec2(gid + ivec2(0, uOutY0)) + 0.5) * 0.5 - 0.5;
+        ivec2 i0 = ivec2(floor(p));
+        vec4 wx = cubic(p.x - float(i0.x));
+        vec4 wy = cubic(p.y - float(i0.y));
+        vec3 sum = vec3(0.0);
+        vec3 lo = vec3(1.0e6);
+        vec3 hi = vec3(-1.0e6);
+        for (int j = 0; j < 4; j++) {
+            for (int i = 0; i < 4; i++) {
+                vec3 t = texelFetch(uFirst, clamp(i0 + ivec2(i - 1, j - 1 - uFirstY0), ivec2(0), size - 1), 0).rgb;
+                sum += t * (wx[i] * wy[j]);
+                if (i > 0 && i < 3 && j > 0 && j < 3) {
+                    lo = min(lo, t);
+                    hi = max(hi, t);
+                }
+            }
+        }
+        c = mix(c, clamp(sum, lo, hi), alone);
+    }
+    imageStore(uOut, gid, vec4(c, 1.0));
+}

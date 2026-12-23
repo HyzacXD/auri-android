@@ -24,8 +24,8 @@ import com.auri.camera.engine.LunaAiEngine
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
-import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.gpu.GpuImage
+import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.longexp.LongExposurePacer
 import com.auri.camera.model.AppSettings
@@ -39,6 +39,7 @@ import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.RenderParams
 import com.auri.camera.raw.RawCapturePolicy
 import com.auri.camera.raw.RawDeveloper
+import com.auri.camera.raw.RawSuperRes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -143,7 +144,7 @@ class CameraEngine(
 
     private class FullRoute(val route: LensRoute, val full: FullRes) {
         val camera get() = route.camera.id
-        override fun toString() = "${full.way} ${full.size}${if (full.isGuess) " (not listed)" else ""} on camera ${route.camera.id}"
+        override fun toString() = "${full.way} ${full.size} on camera ${route.camera.id}"
     }
     private var bringUpJob: Job? = null
     private var surface: Surface? = null
@@ -859,17 +860,18 @@ class CameraEngine(
             else -> "HQ · Multi-Frame Burst"
         }
         _capture.update { it.copy(isCapturing = true, hqFrames = 0, hqTarget = 0, progress = 0.05, label = label) }
-        _fx.update { it.copy(frozenFrame = live.snapshot()) }
+        val seen = live.snapshot()
+        _fx.update { it.copy(frozenFrame = seen) }
         var full = if (native) startFullRes() else null
         var held = false
         try {
-            val raw = m == CaptureMode.HQ_RAW && rawUsable()
             var taken: Int
             var frames: List<Frame>
             while (true) {
                 val way = full
+                val raw = rawUsable() && (m == CaptureMode.HQ_RAW || isUp && way == null && link.traits?.rawActive?.let(RawSuperRes::fits) == true)
                 val count = when {
-                    isUp -> if (way != null) 4 else 6
+                    isUp -> if (way != null) 4 else if (raw) gate.framesThatFit(6, rawBytes()) else 6
                     m == CaptureMode.HQ_RAW -> 3
                     else -> if (s0.params.body.isXPan) 5 else 4
                 }
@@ -877,7 +879,9 @@ class CameraEngine(
                 held = holdFocus(250)
                 setSpecial { it.copy(aeLock = true, awbLock = true) }
                 val quality = if (way != null) StillQuality.BEST else StillQuality.MERGE
-                frames = expose(StillSpec(!raw, raw, quality, current(), s0.rotation, way?.full), count) { exposed ->
+                // One JPEG goes along with Ultra Pixel's RAW frames, in case they cannot be developed
+                val specs = List(count) { StillSpec(!raw || isUp && it == 0, raw, quality, current(), s0.rotation, way?.full) }
+                frames = expose(specs) { exposed ->
                     _capture.update {
                         val done = max(it.hqFrames, exposed)
                         it.copy(
@@ -906,10 +910,11 @@ class CameraEngine(
             if (isUp) {
                 // The largest pictures of the app: nothing else may be processed or taken meanwhile
                 _capture.update { it.copy(label = "ULTRA PIXEL · Aligning & Merging...", progress = 0.56) }
+                processor.announce(job, scope, seen)
                 publish(processor.process(job), job.shot)
                 _capture.update { it.copy(progress = 1.0) }
             } else {
-                enqueue(job)
+                enqueue(job, seen = seen)
             }
         } finally {
             withContext(NonCancellable) {
@@ -920,9 +925,11 @@ class CameraEngine(
         }
     }
 
-    /** Takes [count] photos of the same kind and returns those that arrived. [onExposed] gets how many were exposed. */
-    private suspend fun expose(spec: StillSpec, count: Int, onExposed: (Int) -> Unit = {}): List<Frame> {
-        val shots = link.shoot(List(count) { spec })
+    /** Takes [specs], all with the same exposure, and returns the photos that arrived. [onExposed] gets how many were exposed. */
+    private suspend fun expose(specs: List<StillSpec>, onExposed: (Int) -> Unit = {}): List<Frame> {
+        val spec = specs[0]
+        val count = specs.size
+        val shots = link.shoot(specs)
         for ((i, p) in shots.withIndex()) scope.launch {
             try {
                 p.exposed.await()
@@ -970,7 +977,7 @@ class CameraEngine(
         trial(onEnd = { if (_fullResTest.value?.startsWith("Testing") == true) _fullResTest.value = "Stopped. Try again with the viewfinder running." }) {
             fullMemory.forget()
             val lines = ArrayList<String>()
-            val routes = fullRoutes(guesses = true)
+            val routes = fullRoutes()
             var found = false
             for ((n, way) in routes.withIndex()) {
                 _fullResTest.value = "Testing way ${n + 1} of ${routes.size}..."
@@ -1014,15 +1021,14 @@ class CameraEngine(
         }
     }
 
-    private suspend fun pictureNobodySees(full: FullRes) = expose(StillSpec(true, false, StillQuality.BEST, current(), 0, full), 1)
+    private suspend fun pictureNobodySees(full: FullRes) = expose(listOf(StillSpec(true, false, StillQuality.BEST, current(), 0, full)))
 
     /**
      * The ways of the current lens that may work, the best first. Only cameras that show the lens's own view, not a crop
-     * of another. [guesses]: also those that the camera does not list and that have not been shown to work.
+     * of another.
      */
-    private fun fullRoutes(guesses: Boolean = false): List<FullRoute> = lens?.routes.orEmpty().filter { it.zoomAtNative == 1.0 }
+    private fun fullRoutes(): List<FullRoute> = lens?.routes.orEmpty().filter { it.zoomAtNative == 1.0 }
         .flatMap { r -> traits[r.camera.id]?.fullRes.orEmpty().map { FullRoute(r, it) } }
-        .filter { !it.full.isGuess || guesses || fullMemory.best(it.camera) == it.full.way }
         .filter { !fullMemory.isOut(it.camera, it.full.way) }.sortedBy { fullMemory.rank(it.camera, it.full.way) }
 
     /** Starts the first full-resolution session this phone accepts. `null`: none, and the normal session runs. */
@@ -1101,7 +1107,8 @@ class CameraEngine(
                 label = if (tripod) "NIGHT · $kind Tripod" else "NIGHT · $kind Stack"
             )
         }
-        _fx.update { it.copy(frozenFrame = live.snapshot()) }
+        val seen = live.snapshot()
+        _fx.update { it.copy(frozenFrame = seen) }
         live.paused = true
         val began = SystemClock.elapsedRealtime()
         val clock = scope.launch {
@@ -1147,7 +1154,7 @@ class CameraEngine(
                 val short = ExposurePlans.nightHighlight(slow, camera.limits, _zoom.value.zoom)
                 highlight = tryAwait(link.shoot(listOf(StillSpec(true, false, StillQuality.MERGE, controls.copy(exposure = short), s.rotation)))[0], timeout)
             }
-            enqueue(NightJob(s, taken.size * frameSize, taken, highlight, tripod))
+            enqueue(NightJob(s, taken.size * frameSize, taken, highlight, tripod), seen = seen)
         } finally {
             clock.cancel()
             withContext(NonCancellable) { if (held) releaseFocus() }
@@ -1283,8 +1290,9 @@ class CameraEngine(
 
     // --- processing
 
-    private fun enqueue(job: PhotoJob, develop: Int? = null, pressed: Long = 0) {
+    private fun enqueue(job: PhotoJob, develop: Int? = null, pressed: Long = 0, seen: Bitmap? = null) {
         gate.jobQueued(job.size)
+        processor.announce(job, scope, seen)
         jobs.trySend(QueuedJob(job, develop, pressed))
     }
 

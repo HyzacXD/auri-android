@@ -10,11 +10,7 @@ import android.util.Size
 import kotlin.math.abs
 
 /** One way to a photo with all pixels of the sensor, where the normal photo joins four of them into one. */
-data class FullRes(
-    val way: Way, val size: Size,
-    /** The camera does not list this size: only for the test in the settings, until that has shown it to work. */
-    val isGuess: Boolean = false
-) {
+data class FullRes(val way: Way, val size: Size) {
     /** In the order they are tried. */
     enum class Way {
         /** Xiaomi's own switch. */
@@ -63,15 +59,6 @@ data class FullRes(
             )
         }
 
-        /**
-         * For a camera with MediaTek's switch that names no large size: twice its normal one, as four pixels are joined
-         * into one.
-         */
-        fun guess(): Pair<Int, Int>? {
-            if (MEDIATEK_NAME !in requestKeys || ways().any { it.first == Way.MEDIATEK || it.first == Way.XIAOMI }) return null
-            return largest(normalSizes.map { (w, h) -> 2 * w to 2 * h })
-        }
-
         private fun largest(sizes: List<Pair<Int, Int>>) = sizes
             .filter { (w, h) -> h > 0 && w.toLong() * h in MIN_PIXELS..MAX_PIXELS && abs(w.toDouble() / h / aspect - 1) < 0.025 }
             .maxByOrNull { (w, h) -> w.toLong() * h }
@@ -112,8 +99,7 @@ data class FullRes(
                 SIZE_TABLES.filter { it in names }.flatMap { table(vendor(chars, it, IntArray::class.java)) },
                 jpegs(chars[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]), full, hasMode
             )
-            return offer.ways().map { (way, s) -> FullRes(way, Size(s.first, s.second)) } +
-                listOfNotNull(offer.guess()?.let { FullRes(Way.MEDIATEK, Size(it.first, it.second), isGuess = true) })
+            return offer.ways().map { (way, s) -> FullRes(way, Size(s.first, s.second)) }
         }
 
         private fun jpegs(map: StreamConfigurationMap?): List<Pair<Int, Int>> = map?.let { m ->

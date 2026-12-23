@@ -56,6 +56,20 @@ class MappedImage private constructor(override val width: Int, override val heig
         part.copyPixelsToBuffer(slice(y0, part.height))
     }
 
+    /** Writes [part] with its top left corner at ([x], [y]). */
+    fun write(part: Bitmap, x: Int, y: Int) {
+        if (x == 0 && part.width == width) return write(part, y)
+        require(x >= 0 && y >= 0 && x + part.width <= width && y + part.height <= height && part.config == Bitmap.Config.ARGB_8888)
+        val row = part.width * 4
+        val from = ByteBuffer.allocateDirect(row * part.height).also { part.copyPixelsToBuffer(it) }
+        val to = checkNotNull(pixels) { "closed" }.duplicate()
+        for (r in 0 until part.height) {
+            from.limit((r + 1) * row).position(r * row)
+            to.position(((y + r) * width + x) * 4)
+            to.put(from)
+        }
+    }
+
     fun toBitmap(): Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         .also { it.copyPixelsFromBuffer(slice(0, height)) }
 

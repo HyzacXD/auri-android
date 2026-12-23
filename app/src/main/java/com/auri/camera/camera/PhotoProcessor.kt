@@ -3,6 +3,7 @@ package com.auri.camera.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import com.auri.camera.catalog.LutCatalog
 import com.auri.camera.engine.ImagePipeline
@@ -11,6 +12,7 @@ import com.auri.camera.engine.LeicaLowLightPolicy
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
+import com.auri.camera.gpu.GpuException
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.library.LibraryStore
 import com.auri.camera.library.MediaExport
@@ -33,7 +35,10 @@ import com.auri.camera.raw.RawFormat
 import com.auri.camera.raw.RawFrame
 import com.auri.camera.raw.RawMetaFactory
 import com.auri.camera.raw.RawRect
+import com.auri.camera.raw.RawSuperRes
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
@@ -56,7 +61,10 @@ class Shot(
 )
 
 /** Pictures of one photo that wait to be processed. [size]: the bytes they hold. */
-sealed class PhotoJob(val shot: Shot, val size: Long)
+sealed class PhotoJob(val shot: Shot, val size: Long) {
+    /** Stands for the photo until it is saved. */
+    var placeholder: Placeholder? = null
+}
 
 class SingleJob(
     shot: Shot, size: Long,
@@ -90,13 +98,30 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
     private val library by lazy { LibraryStore.getInstance(app, settings) }
     private val merger = BurstMerger(app.cacheDir)
 
-    @Throws(IOException::class)
-    suspend fun process(job: PhotoJob): Developed = withContext(Dispatchers.Default) {
-        when (job) {
-            is SingleJob -> single(job)
-            is MergeJob -> merge(job)
-            is NightJob -> night(job)
+    /**
+     * Shows in the library that a photo is on its way; [process] ends that. [seen]: the viewfinder at the
+     * time, if there is no JPEG to show.
+     */
+    fun announce(job: PhotoJob, scope: CoroutineScope, seen: Bitmap? = null) {
+        val jpeg = when (job) {
+            is SingleJob -> job.jpeg.jpeg
+            is MergeJob -> job.frames.firstOrNull { it.jpeg != null }?.jpeg
+            is NightJob -> job.frames.firstOrNull { it.jpeg != null }?.jpeg
         }
+        job.placeholder = Placeholder(library, scope, job.shot, jpeg, seen)
+    }
+
+    @Throws(IOException::class)
+    suspend fun process(job: PhotoJob): Developed = try {
+        withContext(Dispatchers.Default) {
+            when (job) {
+                is SingleJob -> single(job)
+                is MergeJob -> merge(job)
+                is NightJob -> night(job)
+            }
+        }
+    } finally {
+        withContext(NonCancellable) { job.placeholder?.end() }
     }
 
     // --- single
@@ -123,7 +148,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             photo = GpuContext.stills.submit { pipeline.renderFull(this, master, params, exif, applyFrame = params.autoFrame) }
         }
         val algo = if (raw != null) job.algo else NormalAlgo.HARDWARE_ISP
-        library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, shot.mode, algo, dng)
+        library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, shot.mode, algo, dng, job.placeholder?.id)
         if (job.keepOriginal) {
             val original = if (raw != null) decode(shot, job.jpeg) else master
             MediaExport.savePhoto(app, original, exif, "Original")
@@ -164,14 +189,14 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val frames = job.frames
         val exif = exif(shot, frames[0])
         val params = badge(shot, shot.mode.lunaBadgeSuffix)
-        val isRaw = shot.mode == CaptureMode.HQ_RAW
-        val raws = if (isRaw) frames.filter { it.raw != null } else emptyList()
+        val raws = frames.filter { it.raw != null }
         // Next to the photo only when asked for: the gallery would show both
         val dng = if (settings.saveRawDng.value || settings.saveToAuriLibrary.value && settings.keepRawDngInAuriLibrary.value) {
             raws.firstOrNull()?.let { f -> rawFrame(shot, f)?.let(DngWriter::writeToBytes) }
         } else null
         var used = 0
-        val developed = if (raws.isEmpty()) null else {
+        val large = if (shot.mode == CaptureMode.UP) enlargeRaw(shot, raws, params, exif) else null
+        val developed = large?.let { (count, pictures) -> pictures.also { used = count } } ?: if (raws.isEmpty()) null else {
             used = raws.size
             developRaw(shot, raws, RawDevelopmentStyle.forPhoto(false, params.authenticLighting), 0.0, params, exif)
         }
@@ -196,7 +221,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
                 pictures.forEach { it.close() }
             }
         }
-        library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, shot.mode, NormalAlgo.HARDWARE_ISP, dng)
+        library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, shot.mode, NormalAlgo.HARDWARE_ISP, dng, job.placeholder?.id)
         val real = developed != null
         val tag = when (shot.mode) {
             CaptureMode.UP -> "UP"
@@ -206,11 +231,26 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         MediaExport.savePhoto(app, photo, exif, "${filterName(params)} · $tag", dng.takeIf { settings.saveRawDng.value }, params.ultraHdr)
         val total = frames.size
         val note = when (shot.mode) {
-            CaptureMode.UP -> "Ultra Pixel: Merged $used/$total frames (${(photo.width.toLong() * photo.height / 1e6).roundToInt()}MP)"
+            CaptureMode.UP -> "Ultra Pixel: Merged $used/$total ${if (large != null) "RAW frames" else "frames"} (${(photo.width.toLong() * photo.height / 1e6).roundToInt()}MP)"
             CaptureMode.HQ_RAW -> if (real) "HQ RAW: Fused $used/$total 16-bit DNG frames" else "Lens has no RAW — fused $used/$total HQ frames"
             else -> "HQ: Burst $total · Merged $used/$total frames"
         }
         return Developed(photo, master, exif, note)
+    }
+
+    /** Ultra Pixel from RAW frames: how many were merged, the picture and the finished photo; `null` if that does not work. */
+    private suspend fun enlargeRaw(shot: Shot, frames: List<Frame>, params: RenderParams, exif: ExifMetadata): Pair<Int, Pair<Bitmap, Bitmap>>? {
+        val raws = frames.mapNotNull { rawFrame(shot, it) }.ifEmpty { return null }
+        val style = RawDevelopmentStyle.forPhoto(false, params.authenticLighting)
+        val turn = FrameGeometry.exifOrientation(shot.rotation, shot.mirrored)
+        return try {
+            GpuContext.stills.submit { RawSuperRes.merge2x(this, raws, style, turn, app.cacheDir) }.use { m ->
+                m.alignedCount to (m.lab to GpuContext.stills.submit { pipeline.renderFull(this, m, params, exif, applyFrame = params.autoFrame) })
+            }
+        } catch (e: GpuException) {
+            Log.w("PhotoProcessor", "RAW Ultra Pixel failed, using the normal size", e)
+            null
+        }
     }
 
     // --- night
@@ -249,7 +289,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
                 isNightStack = true, sceneTier = if (dark) SceneTier.DARK else shot.params.sceneTier, lunaBadgeText = "IRO. Night"
             )
             val photo = GpuContext.stills.submit { pipeline.renderFull(this, master, params, exif, applyCrop = false, applyFrame = params.autoFrame) }
-            library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.NIGHT, NormalAlgo.HARDWARE_ISP, null)
+            library.saveCapture(LibraryStore.Master.Image(master), photo, params, exif, CaptureMode.NIGHT, NormalAlgo.HARDWARE_ISP, null, job.placeholder?.id)
             MediaExport.savePhoto(app, photo, exif, "${filterName(params)} Night", ultraHdr = params.ultraHdr)
             val ai = if (s.usedNeuralDenoise) " · AI Denoise" else ""
             return Developed(photo, master, exif, "Night Stack: ${"%.1f".format(Locale.US, s.effectiveFrames)} of ${frames.size} frames merged$ai")

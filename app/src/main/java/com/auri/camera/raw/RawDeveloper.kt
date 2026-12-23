@@ -107,25 +107,8 @@ object RawDeveloper {
         }
 
         val statsFrame = frames[if (refIdx >= 0) refIdx else 0]
-        // ISO-dependent noise reduction uses effective ISO (sensorIso * postRawSensitivityBoost / 100)
-        val effectiveIso = isoOverride ?: statsFrame.meta.effectiveIso()
-        val styleParams = styleParamsOverride ?: RawStyleParams.fromStyle(style, effectiveIso)
-        val resolvedColor = RawColorScience.resolveColor(statsFrame.meta)
-
-        val postMergeGain = RawExposureMath.totalPostMergeLinearGain(
-            baselineExposureEv = statsFrame.meta.baselineExposure,
-            postRawSensitivityBoost = statsFrame.meta.postRawSensitivityBoost,
-            burstExposureGain = exposureGain
-        )
-
-        // Whole-image scene statistics measured ONCE (never per strip!) for LTM synthetic gain
-        val ltmPreGain = if (!styleParams.outputLinear && styleParams.localToneMapAmount > 1e-5f) {
-            computeWholeImageLtmGain(statsFrame, resolvedColor, styleParams.localToneMapAmount, postMergeGain)
-        } else {
-            1.0f
-        }
-
-        val lscTex = uploadLscTexture(gpu, statsFrame.meta)
+        val setup = setup(gpu, statsFrame, style, isoOverride, styleParamsOverride, exposureGain)
+        val (styleParams, resolvedColor, postMergeGain, ltmPreGain, lscTex) = setup
         try {
             val result = if (!useStrips) {
                 developWholeImage(
@@ -164,6 +147,37 @@ object RawDeveloper {
         } finally {
             lscTex.close()
         }
+    }
+
+    /** What all strips of a photo share. Owns [lscTex]. */
+    internal data class Setup(
+        val styleParams: RawStyleParams, val color: RawColorScience.ResolvedColor, val postMergeGain: Float, val ltmPreGain: Float,
+        val lscTex: GpuImage
+    )
+
+    internal fun setup(
+        gpu: Gpu, frame: RawFrame, style: RawDevelopmentStyle, isoOverride: Float? = null, styleParamsOverride: RawStyleParams? = null,
+        exposureGain: Float = 1f
+    ): Setup {
+        // ISO-dependent noise reduction uses effective ISO (sensorIso * postRawSensitivityBoost / 100)
+        val effectiveIso = isoOverride ?: frame.meta.effectiveIso()
+        val styleParams = styleParamsOverride ?: RawStyleParams.fromStyle(style, effectiveIso)
+        val resolvedColor = RawColorScience.resolveColor(frame.meta)
+
+        val postMergeGain = RawExposureMath.totalPostMergeLinearGain(
+            baselineExposureEv = frame.meta.baselineExposure,
+            postRawSensitivityBoost = frame.meta.postRawSensitivityBoost,
+            burstExposureGain = exposureGain
+        )
+
+        // Whole-image scene statistics measured ONCE (never per strip!) for LTM synthetic gain
+        val ltmPreGain = if (!styleParams.outputLinear && styleParams.localToneMapAmount > 1e-5f) {
+            computeWholeImageLtmGain(frame, resolvedColor, styleParams.localToneMapAmount, postMergeGain)
+        } else {
+            1.0f
+        }
+
+        return Setup(styleParams, resolvedColor, postMergeGain, ltmPreGain, uploadLscTexture(gpu, frame.meta))
     }
 
     /** Develops a DNG file from storage (for Auri Lab and offline tests) on the active [Gpu] thread. */
@@ -518,15 +532,27 @@ object RawDeveloper {
         styleParams: RawStyleParams,
         ltmPreGain: Float
     ): Pair<GpuImage, Triple<Double, Double, Double>> {
+        val invSqrtN = 1.0f / sqrt(max(1, mergedCount).toFloat())
+        val t0 = System.nanoTime()
+        val camRgb = demosaicStrip(gpu, bayerR32f, refFrame, fullW, fullH, stripYOffset, invSqrtN, color, lscTex, styleParams.despeckleAmount)
+        val t1 = System.nanoTime()
+        val (image, times) = developCameraRgb(
+            gpu, camRgb, refFrame, fullW, fullH, stripYOffset, invSqrtN, color, postMergeGain, lscTex, styleParams, ltmPreGain
+        )
+        return image to Triple((t1 - t0) / 1e6 + times.first, times.second, times.third)
+    }
+
+    /** Stages 1 and 2: white balanced camera colours of one Bayer strip, signed and linear. Closes [bayerR32f]. */
+    internal fun demosaicStrip(
+        gpu: Gpu, bayerR32f: GpuImage, refFrame: RawFrame, fullW: Int, fullH: Int, stripYOffset: Int, invSqrtN: Float,
+        color: RawColorScience.ResolvedColor, lscTex: GpuImage, despeckle: Float
+    ): GpuImage {
         val w = bayerR32f.width
         val h = bayerR32f.height
         val meta = refFrame.meta
         val effCfa = refFrame.effectiveCfa
         val noiseProf = RawHdrMerger.shiftedNoiseProfile(meta.effectiveNoiseProfile(), refFrame.activeArray.left, refFrame.activeArray.top)
-        val invSqrtN = 1.0f / sqrt(max(1, mergedCount).toFloat())
         val lsc = if (!meta.lensShadingApplied) meta.lensShading else null
-
-        val t0 = System.nanoTime()
 
         val badMask = buildBadPixelMaskIfNeeded(gpu, refFrame, stripYOffset, w, h)
 
@@ -550,7 +576,7 @@ object RawDeveloper {
                 vec4("uNoiseS", noiseProf[0], noiseProf[2], noiseProf[4], noiseProf[6])
                 vec4("uNoiseO", noiseProf[1], noiseProf[3], noiseProf[5], noiseProf[7])
                 float("uInvSqrtN", invSqrtN)
-                float("uDespeckle", styleParams.despeckleAmount)
+                float("uDespeckle", despeckle)
                 int("uHasBadMask", if (badMask != null) 1 else 0)
                 int("uEnableHotPixel", 1)
             }
@@ -566,7 +592,7 @@ object RawDeveloper {
         gpu.trimPool(0L)
 
         // Stage 2: Edge-directed demosaic (signed values preserved!)
-        val camRgb = correctedBayer.use { cb ->
+        return correctedBayer.use { cb ->
             val out = gpu.image(w, h, Fmt.RGBA16F, linear = true)
             try {
                 gpu.dispatch(
@@ -585,10 +611,29 @@ object RawDeveloper {
                 throw t
             }
         }
+    }
+
+    /**
+     * Stages 1b, 3 and 5: finished colours of a strip of [camRgb], which it closes. [fullW], [fullH] and [stripYOffset]
+     * count pixels of [camRgb], which may be larger than the frame's own. [smoothColour]: for colours merged from single
+     * measurements, see `sr_raw_colour`.
+     */
+    internal fun developCameraRgb(
+        gpu: Gpu, camRgb: GpuImage, refFrame: RawFrame, fullW: Int, fullH: Int, stripYOffset: Int, invSqrtN: Float,
+        color: RawColorScience.ResolvedColor, postMergeGain: Float, lscTex: GpuImage, styleParams: RawStyleParams, ltmPreGain: Float,
+        smoothColour: Boolean = false
+    ): Pair<GpuImage, Triple<Double, Double, Double>> {
+        val w = camRgb.width
+        val h = camRgb.height
+        val meta = refFrame.meta
+        val effCfa = refFrame.effectiveCfa
+        val noiseProf = RawHdrMerger.shiftedNoiseProfile(meta.effectiveNoiseProfile(), refFrame.activeArray.left, refFrame.activeArray.top)
+        val lsc = if (!meta.lensShadingApplied) meta.lensShading else null
+        val t0 = System.nanoTime()
         gpu.trimPool(0L) // drop R32F correctedBayer before allocating RGBA16F linSrgb
 
         // Stage 1b + 3: Smooth highlight recovery + CCM * postMergeGain (signed values preserved!)
-        val linSrgb = camRgb.use { rgb ->
+        var linSrgb = camRgb.use { rgb ->
             val out = gpu.image(w, h, Fmt.RGBA16F, linear = true)
             try {
                 gpu.dispatch(
@@ -613,6 +658,12 @@ object RawDeveloper {
             } catch (t: Throwable) {
                 out.close()
                 throw t
+            }
+        }
+        if (smoothColour) linSrgb = linSrgb.use { src ->
+            gpu.image(w, h, Fmt.RGBA16F, linear = true).also {
+                gpu.dispatch("sr_raw_colour.comp", listOf(it), listOf(src)) {}
+                gpu.barrier()
             }
         }
         val t1 = System.nanoTime()

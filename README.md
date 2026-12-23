@@ -8,7 +8,7 @@
 ## Features
 
 - **Formats:** XPan 65:24, 4:3, 3:2, 16:9 and 1:1.
-- **HQ, HQ RAW and Ultra Pixel:** several frames merged for more detail.
+- **HQ, HQ RAW and Ultra Pixel:** several frames merged for more detail. Ultra Pixel merges RAW frames into a photo of twice the width and height where the lens offers RAW.
 - **Night:** a merged stack, cleaned by a neural network on the NPU, the GPU or the processor, whichever works on the phone.
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.

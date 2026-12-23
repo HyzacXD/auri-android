@@ -83,6 +83,9 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **No depth camera** takes the place of LiDAR; the aperture effect uses the depth network.
 - **Leaving the app** starts a short foreground service only while photos are still being processed.
 - **Full-resolution sensor mode** (Ultra Pixel, 40 MP and more) is written for phones that offer it to other apps, but no such device was available: untested. Since 1.1 Auri asks for it in turn through the maker's own switch (Xiaomi, MediaTek), Android's mode and large sizes in the normal list, once per camera and system version, and remembers the way that worked. Only the size of the photo is checked, not whether its detail is real.
+- **Sizes a camera does not list** cannot be tried: Android quietly replaces them by a listed one at most 1920 pixels wide.
+- **Ultra Pixel from RAW** is new; iOS merges finished pictures. Where a lens offers RAW (unzoomed, no full-resolution mode), six RAW frames are merged at twice the size in linear light, each pixel counting mostly for the colour it measured (`RawSuperRes`), then developed like HQ RAW. One JPEG is taken along as a fallback. A DNG saved with it is the first frame alone.
+- **Placeholders** are new: a photo in processing shows in the Auri Library at once, with a progress ring, in memory only. The finished photo takes its place under the same id. The gallery gets finished photos only.
 
 ## Lanes 9 and 11 — camera screen, intro, overlays, sound
 

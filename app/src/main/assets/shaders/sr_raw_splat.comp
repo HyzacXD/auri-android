@@ -1,0 +1,109 @@
+#version 310 es
+// Adds one RAW frame to the 2x grid: every output pixel gathers the 3x3 pixels around its true place, and the colour a
+// pixel really measured counts far more than the two the demosaicing made up.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uFrame;   // demosaiced camera colours, linear, rows from uFrameY0 on
+layout(binding = 1) uniform highp sampler2D uTrust;   // filtered, rows of the first frame from uFirstY0 on
+layout(binding = 2) uniform highp sampler2D uTensor;  // filtered, the same rows
+layout(binding = 3) uniform highp sampler2D uFlow;
+layout(std430, binding = 0) buffer Sums { vec4 sums[]; };       // colours, and the weight of the frames
+layout(std430, binding = 1) buffer Weights { vec4 weights[]; };  // of each colour, and the first frame's share
+
+uniform int uTileStepQ;
+uniform ivec2 uSize;       // output strip
+uniform int uOutY0;
+uniform int uFirstY0;
+uniform int uFrameY0;
+uniform int uCfa;          // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+uniform float uGain;
+uniform float uNoise;      // gradient energy that still counts as flat
+uniform int uIsFirst;
+
+// A colour the pixel did not measure is a guess from its neighbours
+const float GUESS = 0.1;
+
+// Shift of a place of the first frame in this frame, in pixels, from the tile grid of the aligner (half pixels there)
+vec2 shiftAt(vec2 p) {
+    vec2 g = (p + 0.5) / (2.0 * float(uTileStepQ)) - 0.5;
+    vec2 f = floor(g);
+    vec2 t = g - f;
+    ivec2 last = textureSize(uFlow, 0) - 1;
+    ivec2 a = clamp(ivec2(f), ivec2(0), last);
+    ivec2 b = clamp(ivec2(f) + 1, ivec2(0), last);
+    vec2 aa = texelFetch(uFlow, a, 0).xy;
+    vec2 ba = texelFetch(uFlow, ivec2(b.x, a.y), 0).xy;
+    vec2 ab = texelFetch(uFlow, ivec2(a.x, b.y), 0).xy;
+    vec2 bb = texelFetch(uFlow, b, 0).xy;
+    return 2.0 * mix(mix(aa, ba, t.x), mix(ab, bb, t.x), t.y);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= uSize.x || gid.y >= uSize.y) {
+        return;
+    }
+    int idx = gid.y * uSize.x + gid.x;
+    vec2 p = (vec2(gid + ivec2(0, uOutY0)) + 0.5) * 0.5 - 0.5;
+    vec2 uv = (vec2(p.x, p.y - float(uFirstY0)) + 0.5) / vec2(textureSize(uTensor, 0));
+    float trust = 1.0;
+    vec2 q = p;
+    if (uIsFirst == 0) {
+        trust = textureLod(uTrust, uv, 0.0).x;
+        if (trust <= 0.002) {
+            return;
+        }
+        q += shiftAt(p);
+    }
+    // Kernel stretched along edges and narrowed across them; round where the picture is flat
+    vec3 t = textureLod(uTensor, uv, 0.0).xyz;
+    float diff = sqrt((t.x - t.z) * (t.x - t.z) + 4.0 * t.y * t.y);
+    float coherence = diff / (t.x + t.z + uNoise);
+    float angle = diff > 0.0 ? 0.5 * atan(2.0 * t.y, t.x - t.z) : 0.0;
+    vec2 across = vec2(cos(angle), sin(angle));
+    float along = 0.27 * (1.0 + 0.40 * coherence);
+    float narrow = 0.27 * (1.0 - 0.31 * coherence);
+    float kAlong = 0.5 / (along * along);
+    float kAcross = 0.5 / (narrow * narrow);
+
+    // Which place of the 2x2 pattern measures red; blue is diagonal to it
+    ivec2 red = ivec2(uCfa & 1, uCfa >> 1);
+    ivec2 nearest = ivec2(floor(q + 0.5));
+    ivec2 size = textureSize(uFrame, 0);
+    vec3 sum = vec3(0.0);
+    vec3 colours = vec3(0.0);
+    float all = 0.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            ivec2 s = nearest + ivec2(i, j);
+            int row = s.y - uFrameY0;
+            if (s.x < 0 || row < 0 || s.x >= size.x || row >= size.y) {
+                continue;
+            }
+            vec2 d = vec2(s) - q;
+            float a = d.x * across.x + d.y * across.y;
+            float b = d.y * across.x - d.x * across.y;
+            float k = exp(-a * a * kAcross - b * b * kAlong);
+            ivec2 site = (s & 1) ^ red;
+            vec3 measured = site.x != site.y ? vec3(0.0, 1.0, 0.0) : site.x == 0 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+            vec3 w = mix(vec3(GUESS), vec3(1.0), measured) * k;
+            sum += texelFetch(uFrame, ivec2(s.x, row), 0).rgb * w;
+            colours += w;
+            all += k;
+        }
+    }
+    vec4 add = vec4(sum * (uGain * trust), all * trust);
+    if (uIsFirst != 0) {
+        // It always comes first and starts the sums
+        sums[idx] = add;
+        weights[idx] = vec4(colours, all);
+    } else {
+        sums[idx] += add;
+        weights[idx].rgb += colours * trust;
+    }
+}

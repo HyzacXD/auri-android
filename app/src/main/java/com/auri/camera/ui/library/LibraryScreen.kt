@@ -118,6 +118,9 @@ fun LibraryScreen(
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var deleting by remember { mutableStateOf<Set<String>?>(null) }
     val visible = remember(assets, filter) { assets.filter(filter::matches) }
+    val developing by store.developing.collectAsStateWithLifecycle()
+    // A finished photo takes the place of its placeholder at once
+    val waiting = if (filter != LibraryFilter.ALL) emptyList() else developing.filter { d -> assets.none { it.id == d.id } }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { if (it != null) onImport(it) }
     fun select(on: Boolean) {
         selecting = on
@@ -137,7 +140,7 @@ fun LibraryScreen(
                     selected = emptySet()  // never act on photos that are out of sight
                 }
             }
-            if (visible.isEmpty()) {
+            if (visible.isEmpty() && waiting.isEmpty()) {
                 Column(Modifier.weight(1f).fillMaxWidth().padding(30.dp), Arrangement.spacedBy(10.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(42.dp), XPanTheme.orange)
                     val text = when {
@@ -153,6 +156,7 @@ fun LibraryScreen(
                     GridCells.Adaptive(110.dp), contentPadding = PaddingValues(bottom = if (selecting) 0.dp else 76.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    items(waiting, { it.id }, contentType = { "developing" }) { DevelopingThumb(it) }
                     items(visible, { it.id }) { a ->
                         Thumb(store, a, if (selecting) a.id in selected else null, { store.toggleFavorite(a.id) }, { deleting = setOf(a.id) }) {
                             if (selecting) selected = if (a.id in selected) selected - a.id else selected + a.id else onOpen(a.id)
@@ -206,6 +210,16 @@ fun BusyOverlay(text: String) = Box(
         CircularProgressIndicator(color = XPanTheme.orange)
         Text(text, color = Color.White, fontSize = 14.sp)
     }
+}
+
+/** A photo that is still being processed: nothing can be done with it yet. */
+@Composable
+private fun DevelopingThumb(d: LibraryStore.Developing) = Box(
+    Modifier.aspectRatio(1f).background(Color(0.12f, 0.12f, 0.12f)).clearAndSetSemantics { contentDescription = "Photo, still developing" },
+    Alignment.Center
+) {
+    d.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = 0.55f) }
+    CircularProgressIndicator(Modifier.size(30.dp), XPanTheme.orange, 3.dp)
 }
 
 @OptIn(ExperimentalFoundationApi::class)
