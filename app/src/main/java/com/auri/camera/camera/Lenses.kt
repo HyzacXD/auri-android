@@ -84,13 +84,14 @@ class LensSet(val back: List<Lens>, val front: Lens?) {
         return (stops + LensStop("w2x", main.focalMM * 2, 2.0, "2", PhysicalLensKind.WIDE)).sortedBy { it.displayZoom }
     }
 
-    /** The lens for [zoom]. The band between entering and leaving a lens keeps a pinch from switching to and fro. */
+    /**
+     * The lens for [zoom]. A lens cannot show more than its own view, so zooming out leaves it right there. Zooming in, the
+     * wider lens stays a little longer, which keeps a pinch from switching to and fro; a lens's own zoom always gets that lens.
+     */
     fun lensFor(zoom: Double, current: Lens?): Lens? {
         val main = wide ?: return null
-        val tele = teles.lastOrNull { zoom >= it.displayZoom * if (it === current) 0.90 else 0.96 }
-        if (tele != null) return tele
-        val uw = ultraWide
-        return if (uw != null && zoom < if (current === uw) 0.99 else 0.94) uw else main
+        fun reaches(l: Lens) = zoom >= l.displayZoom * if (current == null || current.displayZoom >= l.displayZoom || zoom < l.displayZoom * 1.002) 0.998 else 1.03
+        return teles.lastOrNull(::reaches) ?: if (reaches(main)) main else ultraWide ?: main
     }
 
     /** Zoom relative to the lens's own angle of view. Macro shows the ultra-wide at about the main camera's framing. */

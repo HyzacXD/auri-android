@@ -64,12 +64,22 @@ class CameraRulesTest {
     fun zoomKeepsALensWithinItsBand() {
         val s = LensSet.of(vivo)
         val tele = s.teles[0]
-        assertSame(s.wide, s.lensFor(3.3, s.wide))
-        assertSame(tele, s.lensFor(3.45, s.wide))
-        assertSame(tele, s.lensFor(3.25, tele))
-        assertSame(s.wide, s.lensFor(3.1, tele))
-        assertSame(s.wide, s.lensFor(0.95, s.wide))
-        assertSame(s.ultraWide, s.lensFor(0.95, s.ultraWide))
+        // 85 mm is 3.54x: below it the telephoto cannot zoom out any further
+        assertSame(s.wide, s.lensFor(3.5, tele))
+        assertSame(tele, s.lensFor(3.6, tele))
+        assertSame(s.wide, s.lensFor(3.5, s.wide))
+        assertSame("a little longer when zooming in", s.wide, s.lensFor(3.6, s.wide))
+        assertSame(tele, s.lensFor(3.7, s.wide))
+        assertSame("its button", tele, s.lensFor(tele.displayZoom, s.wide))
+        assertSame(s.ultraWide, s.lensFor(0.97, s.wide))
+        assertSame(s.ultraWide, s.lensFor(1.01, s.ultraWide))
+        assertSame("its button", s.wide, s.lensFor(1.0, s.ultraWide))
+        assertSame(s.wide, s.lensFor(1.0, tele))
+        for (from in s.back) for (i in 60..600) {
+            val z = i / 100.0
+            val l = s.lensFor(z, from)!!
+            assertTrue("$z x on ${l.focalMM} mm", z >= l.displayZoom * 0.998 || l === s.ultraWide)
+        }
         assertEquals(1.0, s.localZoom(3.45, tele, false), 0.0)
         assertEquals(1.6, s.localZoom(1.0, s.ultraWide!!, true), 1e-9)
     }
