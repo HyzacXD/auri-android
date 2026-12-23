@@ -20,6 +20,10 @@ The Virtual Aperture's depth model (`leica_engine/depth/model_fp16.onnx`), https
 
 Networks on neural processors and GPUs (`com.google.ai.edge.litert:litert`, `litert-gpu`, `litert-npu-runtime-mediatek`, `litert-npu-runtime-qualcomm`), https://github.com/google-ai-edge/LiteRT. Apache License 2.0.
 
+## Qualcomm AI Engine Direct
+
+Only in the Snapdragon download (`com.qualcomm.qti:qnn-runtime`). Copyright Qualcomm. Proprietary, under the Qualcomm AI Hub Model License: https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf. It may be passed on only in object code and as part of an app.
+
 ## AndroidX, Jetpack Compose, Material Icons, Kotlin, kotlinx.coroutines, kotlinx.serialization
 
 Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0.

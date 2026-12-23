@@ -34,7 +34,7 @@ Night AI and the depth behind Virtual Aperture can run on the phone's NPU. Auri 
 | Way | Chips | What runs there |
 | :--- | :--- | :--- |
 | LiteRT with MediaTek's library | Dimensity, where LiteRT supports the chip | Night AI and depth |
-| LiteRT with Qualcomm's library | Snapdragon, only when built with `-Pauri.snapdragon`: that adds Qualcomm's own runtime (about 65 MB, Qualcomm's licence) | Night AI and depth |
+| LiteRT with Qualcomm's library | Snapdragon, in the `-snapdragon` download (built with `-Pauri.snapdragon`): it adds Qualcomm's own runtime (about 70 MB, [Qualcomm's licence](https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf)) | Night AI and depth |
 | Android's NNAPI | Any phone whose maker installed a driver for it, such as Exynos or Snapdragon | Night AI |
 
 The first way that passes is used. Where none does, the GPU and the processor do the work. Settings → Advanced → "Use Neural Chip (NPU)" turns the NPU off, for phones where it is weak.

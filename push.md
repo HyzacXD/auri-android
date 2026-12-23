@@ -41,7 +41,7 @@ apksigner verify --print-certs Auri-<version>.apk            # in $ANDROID_HOME/
 ```
 
 - [ ] Signed with the **release key**, not "Android Debug". With any other key it does not install over the old version.
-- [ ] No `-Pauri.snapdragon` in a published APK until Qualcomm's licence is settled.
+- [ ] The Snapdragon APK as well, from the same source: add `-Pauri.snapdragon` and name it `Auri-<version>-snapdragon.apk`. Without it, Snapdragon users lose the neural processor with the update. Never publish Qualcomm's libraries on their own, only inside the app.
 - [ ] Smoke test of the *release* variant on the emulator, because shrinking can break what works in debug. The phone APK does not run there, so build once more without `-Pauri.phoneOnly`, then:
 
 ```bash
@@ -61,7 +61,7 @@ git push origin HEAD:main
 ## 6. Publish
 
 ```bash
-gh release create v<version> Auri-<version>.apk --target main --prerelease --title "Auri <version>" --notes-file notes.md
+gh release create v<version> Auri-<version>.apk Auri-<version>-snapdragon.apk --target main --prerelease --title "Auri <version>" --notes-file notes.md
 ```
 
 - [ ] Leave out `--prerelease` only for a full release.
