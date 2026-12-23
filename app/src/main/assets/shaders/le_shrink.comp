@@ -1,0 +1,31 @@
+#version 310 es
+// Brightness of a picture, each pixel the mean of uFactor x uFactor.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(r32f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uFactor;
+uniform int uColour;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    ivec2 last = textureSize(uSrc, 0) - 1;
+    float sum = 0.0;
+    for (int y = 0; y < uFactor; y++) {
+        for (int x = 0; x < uFactor; x++) {
+            vec3 c = texelFetch(uSrc, min(gid * uFactor + ivec2(x, y), last), 0).rgb;
+            sum += uColour != 0 ? dot(c, vec3(0.299, 0.587, 0.114)) : c.r;
+        }
+    }
+    imageStore(uOut, gid, vec4(sum / float(uFactor * uFactor), 0.0, 0.0, 1.0));
+}

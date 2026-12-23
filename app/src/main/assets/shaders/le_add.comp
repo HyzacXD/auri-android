@@ -7,6 +7,11 @@ precision highp sampler2D;
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(binding = 0) uniform highp sampler2D uSrc;
+// For uSmear: the last frame and this one in the place of the photo, and how everything moved between them (MotionFlow)
+layout(binding = 1) uniform highp sampler2D uBefore;
+layout(binding = 2) uniform highp sampler2D uAfter;
+layout(binding = 3) uniform highp sampler2D uFlow;
+uniform int uSmear;
 layout(std430, binding = 0) buffer Sums { float sums[]; };  // linear r, g, b
 // Per pixel uPeaks pairs. The first: r, g | b of the brightest instant, excess light three frames ago (half floats).
 // The second: the last two frames, packed.
@@ -66,6 +71,39 @@ void watch(int i, float light, float before) {
     motion[i] = vec2(m.x, m.y + d * (v - m.x));
 }
 
+/*
+ * Mean light of the time from the last frame to this one: both are moved along the way between them, and what comes later shows
+ * more of this one. `alone` where nothing moved.
+ */
+vec3 smeared(ivec2 gid, vec3 alone) {
+    vec2 size = vec2(textureSize(uAfter, 0));
+    vec2 uv = (vec2(gid.x, gid.y + uY0) + 0.5) / size;
+    vec2 small = vec2(textureSize(uFlow, 0));
+    vec2 v = textureLod(uFlow, uv, 0.0).xy;
+    vec2 way = v / small;
+    float far = length(way * size);
+    if (far < 1.5) {
+        return alone;
+    }
+    int n = clamp(int(ceil(far / 2.0)), 2, 16);
+    vec3 sum = vec3(0.0);
+    float all = 0.0;
+    float least = 0.35 * dot(v, v);
+    for (int i = 0; i < n; i++) {
+        float t = (float(i) + 0.5) / float(n);
+        vec2 a = uv - way * t;
+        vec2 b = uv + way * (1.0 - t);
+        // Still things beside the water must not be drawn into it
+        float wa = (1.0 - t) * step(least, dot(textureLod(uFlow, a, 0.0).xy, v));
+        float wb = t * step(least, dot(textureLod(uFlow, b, 0.0).xy, v));
+        sum += lift(decode(textureLod(uBefore, a, 0.0).rgb)) * wa + lift(decode(textureLod(uAfter, b, 0.0).rgb)) * wb;
+        all += wa + wb;
+    }
+    // The fewer samples were of use, the less they are trusted
+    float k = smoothstep(0.15, 0.5, all / float(n));
+    return all > 0.0 ? mix(alone, sum / all, k) : alone;
+}
+
 uint pack9(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     float top = max(max(c.r, c.g), max(c.b, 1e-6));
@@ -102,6 +140,9 @@ void main() {
     int i = gid.y * uSize.x + gid.x;
     vec3 c = decode(frame(gid));
     vec3 l = lift(c);
+    if (uSmear != 0) {
+        l = smeared(gid, l);
+    }
     vec3 before = uFirst != 0 ? l : vec3(sums[i * 3], sums[i * 3 + 1], sums[i * 3 + 2]);
     if (uFirst != 0) {
         sums[i * 3] = l.r;

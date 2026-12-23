@@ -25,6 +25,7 @@ uniform int uUseL1;
 uniform float uLevelScale;     // float(levelW) / float(quadW)
 uniform float uPrevToCurScale; // float(levelW) / float(prevLevelW)
 uniform float uNoiseS;         // Mean shot noise S from SENSOR_NOISE_PROFILE
+uniform float uClip;           // light at which the other frame burns out
 uniform float uNoiseO;         // Mean read noise O from SENSOR_NOISE_PROFILE
 
 float evalCost(ivec2 center, ivec2 off, int rad, int stepPx) {
@@ -40,7 +41,7 @@ float evalCost(ivec2 center, ivec2 off, int rad, int stepPx) {
             if (rx < 0 || rx >= uLevelSize.x || ax < 0 || ax >= uLevelSize.x) continue;
             float vr = texelFetch(uRef, ivec2(rx, ry), 0).r;
             float va = texelFetch(uAlt, ivec2(ax, ay), 0).r;
-            float d = vr - va;
+            float d = min(vr, uClip) - min(va, uClip);
             err += (uUseL1 != 0) ? abs(d) : (d * d);
             cnt += 1.0;
         }

@@ -129,7 +129,12 @@ void main() {
                     continue;
                 }
                 vec4 rVal = texelFetch(uRefPlanes, ivec2(x, y), 0);
-                vec4 aVal = sampleCatmullRom(uAltPlanes, ap, uQuadSize) * uEvScale;
+                vec4 aVal = sampleCatmullRom(uAltPlanes, ap, uQuadSize);
+                // Burnt out in a longer frame
+                if (uEvScale < 0.8 && any(greaterThan(aVal, vec4(0.9)))) {
+                    continue;
+                }
+                aVal *= uEvScale;
                 vec4 ix = 0.5 * (texelFetch(uRefPlanes, ivec2(x + 1, y), 0) - texelFetch(uRefPlanes, ivec2(x - 1, y), 0));
                 vec4 iy = 0.5 * (texelFetch(uRefPlanes, ivec2(x, y + 1), 0) - texelFetch(uRefPlanes, ivec2(x, y - 1), 0));
                 vec4 err = rVal - aVal;

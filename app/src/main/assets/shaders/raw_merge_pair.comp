@@ -24,6 +24,7 @@ uniform int uTileStepQ;
 uniform vec4 uNoiseS;   // Shot noise S per CFA 2x2 position
 uniform vec4 uNoiseO;   // Read noise O per CFA 2x2 position
 uniform float uEvScale; // refExposure / altExposure
+uniform float uMost;    // frames that one may count for
 uniform int uFlowRowOffsetQ; // First quad row of this strip inside the whole-image flow grid
 uniform int uInitFromRef; // 1 on first alternate frame to seed accumulator with (ref, 1.0)
 
@@ -97,7 +98,8 @@ void loadHaloSample(int sx, int sy, ivec2 qp) {
     bool inBounds = (ap.x >= 0.0 && ap.y >= 0.0 && ap.x <= float(uQuadSize.x - 1) && ap.y <= float(uQuadSize.y - 1));
     vec4 altRaw = inBounds ? sampleAlt(ap) : refV;
     vec4 altEq = altRaw * uEvScale;
-    bool altClipped = any(greaterThan(altRaw, vec4(0.99))) && any(lessThan(refV, vec4(0.95)));
+    // Sensors stop being linear a little before they burn out, which matters where the other frame is darker
+    bool altClipped = any(greaterThan(altRaw, vec4(uEvScale < 0.8 ? 0.92 : 0.99))) && any(lessThan(refV, vec4(0.95)));
     sDiff[sy][sx] = altEq - refV;
     sRef[sy][sx] = refV;
     sValid[sy][sx] = (inBounds && !altClipped) ? 1.0 : 0.0;
@@ -172,7 +174,7 @@ void main() {
 
     float avgVarR = 0.25 * dot(varR, vec4(1.0));
     float avgVarA = 0.25 * dot(varA, vec4(1.0));
-    float snrW = clamp(avgVarR / max(avgVarA, 1.0e-8), 0.1, 4.0);
+    float snrW = clamp(avgVarR / max(avgVarA, 1.0e-10), 0.1, uMost);
     float w = rz * snrW;
 
     imageStore(uAccSumOut, gid, accSum + altEq * w);

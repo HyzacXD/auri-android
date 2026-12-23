@@ -246,6 +246,12 @@ object RawCapturePolicy {
 
     const val HIGHLIGHT_FRAMES = 3
 
+    /**
+     * Whether a burst of [frames] that is [darker] than metered by this factor gets one more frame, exposed as metered. It holds more light
+     * for the shadows than all the others together; the highlights come from the dark ones.
+     */
+    fun wantsLongFrame(frames: Int, darker: Double) = frames >= 2 && darker >= 1.4
+
     /** Frames for HQ RAW, one more than RAW HDR+ takes in the same light. */
     fun hqFrames(byLight: Int): Int = (byLight + 1).coerceIn(3, 6)
 

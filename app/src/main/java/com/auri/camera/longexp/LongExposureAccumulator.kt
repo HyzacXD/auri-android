@@ -24,6 +24,7 @@ import kotlin.math.min
  * Unlike on iOS the sums live in GPU buffers, split into strips of [STRIP] rows because one buffer may be limited to
  * 128 MB. GPU memory per pixel: 12 bytes for the sums, 8 for the brightest instants or the still background, 8 more to join
  * trails ([joinsTrails]) and 8 to know what moved ([takesSharpPhoto]).
+ * Silky Water keeps two frames as well (8 bytes, [MotionFlow]).
  * All calls must come from the same [Gpu]'s thread.
  */
 class LongExposureAccumulator(
@@ -67,6 +68,8 @@ class LongExposureAccumulator(
     private var noise = StreamNoise.USUAL
     private var noisePatches: FloatArray? = null
 
+    private val flow = if (mode == LongExposureMode.SILKY_WATER) MotionFlow(this.width, this.height) else null
+
     /** Frames whose movement had to be searched for the slow way, for the log. */
     private var searched = 0
 
@@ -80,34 +83,39 @@ class LongExposureAccumulator(
         val map = align(gpu, frame, isTripod) ?: return false
         if (frameCount < 2) measureNoise(gpu, frame)
         val toFrame = map * FrameAligner.fit(frame.width, frame.height, width, height)
-        for (s in strips) {
-            gpu.dispatch(if (isCrowd) "le_crowd.comp" else "le_add.comp", emptyList(), listOf(frame) + s.bindings, groups(width), groups(s.rows)) {
-                mat3("uMap", toFrame.toFloats(), transpose = true)
-                ivec2("uSize", width, s.rows)
-                int("uY0", s.y0)
-                bool("uFirst", frameCount == 0)
-                float("uFrames", frameCount.toFloat())
-                if (isCrowd) {
-                    int("uBlock", block)
-                    int("uColumns", columns)
-                    float("uThreshold", max(12f, config.motionThreshold * 255))
-                } else {
-                    int("uPeaks", peakPairs)
-                    bool("uMotion", watchesMotion)
-                }
-            }
-            gpu.barrier()
-            if (s.blocks != null) {
-                val count = columns * ((s.rows + block - 1) / block)
-                gpu.dispatch("le_blocks.comp", emptyList(), listOf(s.blocks), (count + 63) / 64, 1) {
-                    int("uCount", count)
-                    bool("uFirst", frameCount == 0)
-                }
-                gpu.barrier()
-            }
-        }
+        val way = flow?.next(gpu, frame, toFrame)
+        val pictures = if (isCrowd) listOf(frame) else listOf(frame, way?.before ?: frame, way?.after ?: frame, way?.flow ?: frame)
+        way.use { for (s in strips) add(gpu, s, pictures, toFrame, way != null) }
         frameCount++
         return true
+    }
+
+    private fun add(gpu: Gpu, s: Strip, pictures: List<GpuImage>, toFrame: SRMatrix, smear: Boolean) {
+        gpu.dispatch(if (isCrowd) "le_crowd.comp" else "le_add.comp", emptyList(), pictures + s.bindings, groups(width), groups(s.rows)) {
+            mat3("uMap", toFrame.toFloats(), transpose = true)
+            ivec2("uSize", width, s.rows)
+            int("uY0", s.y0)
+            bool("uFirst", frameCount == 0)
+            float("uFrames", frameCount.toFloat())
+            if (isCrowd) {
+                int("uBlock", block)
+                int("uColumns", columns)
+                float("uThreshold", max(12f, config.motionThreshold * 255))
+            } else {
+                int("uPeaks", peakPairs)
+                bool("uMotion", watchesMotion)
+                bool("uSmear", smear)
+            }
+        }
+        gpu.barrier()
+        if (s.blocks != null) {
+            val count = columns * ((s.rows + block - 1) / block)
+            gpu.dispatch("le_blocks.comp", emptyList(), listOf(s.blocks), (count + 63) / 64, 1) {
+                int("uCount", count)
+                bool("uFirst", frameCount == 0)
+            }
+            gpu.barrier()
+        }
     }
 
     private fun allocate(gpu: Gpu): List<Strip> {
@@ -290,6 +298,7 @@ class LongExposureAccumulator(
         referenceFrame = null
         tracker = null
         noisePatches = null
+        flow?.close()
         reference?.close()
         reference = null
     }

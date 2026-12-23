@@ -1,6 +1,7 @@
 package com.auri.camera.raw
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -316,6 +317,9 @@ class RawColorScienceTest {
         assertEquals(3, RawCapturePolicy.hdrFrames(bySun, 0.03f))
         assertEquals("never fewer than the dark asks for", 5, RawCapturePolicy.hdrFrames(5, 0.03f))
         assertTrue(RawCapturePolicy.planHdrBurst(1_000_000L, 50, 0.03f, desiredFrames = 3).hdrRatio > 2f)
+        assertTrue("dark frames get a long one", RawCapturePolicy.wantsLongFrame(3, 2.5))
+        assertFalse("nothing to gain", RawCapturePolicy.wantsLongFrame(3, 1.0))
+        assertFalse("too few dark ones to judge it by", RawCapturePolicy.wantsLongFrame(1, 4.0))
     }
 
     @Test

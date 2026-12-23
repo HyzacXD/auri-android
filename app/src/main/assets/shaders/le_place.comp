@@ -1,0 +1,23 @@
+#version 310 es
+// Lays a frame in the place of the first one, for MotionFlow. A frame's border repeats beyond it.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform mat3 uMap;  // pixel of the exposure -> pixel of the frame
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec3 h = uMap * vec3(vec2(gid), 1.0);
+    imageStore(uOut, gid, vec4(textureLod(uSrc, (h.xy / h.z + 0.5) / vec2(textureSize(uSrc, 0)), 0.0).rgb, 1.0));
+}
