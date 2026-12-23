@@ -218,6 +218,33 @@ class ApertureEngineInstrumentedTest {
         assertTrue("steps of $step px", step < .3f)
     }
 
+    /** The network draws a rounded or shiny rim as a long slope. It belongs to the sheet and must not blur into the room. */
+    @Test
+    fun roundedRimIsNotSmeared() {
+        val wide = 3200
+        val high = 640
+        fun line(y: Float) = 1700 + .6f * y
+        val sheet = object : DepthModel {
+            override fun warmUp() = Unit
+            override fun predict(argb: IntArray, width: Int, height: Int) = ApertureDepthMap(width, height, FloatArray(width * height) {
+                val inward = (line((it / width + .5f) / height * high) - (it % width + .5f) / width * wide) * width / wide
+                if (it / width < 10) 1f else if (inward > 0) .8f * (.55f + .45f * (inward / 9).coerceAtMost(1f)) else 0f
+            })
+        }
+        val e = engine(ApertureDepthEstimator(sheet, { _, _, _ -> null }, { _, _ -> null }, { clock }, direct))
+        val picture = Img(wide, high).each { x, y, o -> for (c in 0..2) o[c] = if (x + .5f < line(y + .5f)) .85 else .05 }
+        val out = gpu.run {
+            uploadFloats(wide, high, picture.px).use { s ->
+                e.apply(this, s, params(ApertureParams(fStop = 1.2, focusX = .12, focusY = .5, starburst = 0.0)), 50f, false)!!
+                    .use { Img(wide, high, downloadFloats(it)) }
+            }
+        }
+        fun at(d: Int) = (100 until high - 100).map { out.read((line(it + .5f) + d).toInt(), it, 1) }.average()
+        Log.i("AuriAperture", "[TEST] rounded rim: ${at(20)} beside it, ${at(-12)} on it")
+        assertEquals("light of the rim on the room", .05, at(20), .03)
+        assertEquals("the rim itself", .85, at(-12), .03)
+    }
+
     @Test
     fun offAndSharpLeaveThePictureAlone() {
         val e = engine()

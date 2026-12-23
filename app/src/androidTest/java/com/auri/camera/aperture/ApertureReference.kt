@@ -56,7 +56,7 @@ class Img(val w: Int, val h: Int, val px: FloatArray = FloatArray(w * h * 4)) {
 
 /**
  * The Metal kernels of `ApertureShaders.swift` in double precision, written from the Swift file and not from the GLSL.
- * Exception: the outline of the subject (`steady`, the settled distance, `l0` from `raw`, the join in [composite]),
+ * Exception: the outline of the subject (`settled`, `steady`, the settled distance, `l0` from `raw`, the join in [composite]),
  * which Android handles differently.
  */
 object ApertureReference {
@@ -92,11 +92,49 @@ object ApertureReference {
         val matte: Img? = null
     )
 
+    /** Every texel of a long slope in the depth map goes to the surface at one of its ends (`ap_guide.comp`). */
+    private fun settled(m: ApertureDepthMap, x: Int, y: Int): Double {
+        fun at(i: Int, j: Int) = m.values[j.coerceIn(0, m.height - 1) * m.width + i.coerceIn(0, m.width - 1)].toDouble()
+        fun slope(i: Int, j: Int): Pair<Double, Double> {
+            var gx = 0.0
+            var gy = 0.0
+            for (k in -1..1) {
+                val q = if (k == 0) .25 else .125
+                gx += q * (at(i + 1, j + k) - at(i - 1, j + k))
+                gy += q * (at(i + k, j + 1) - at(i + k, j - 1))
+            }
+            return gx to gy
+        }
+        fun steep(i: Int, j: Int) = slope(i, j).let { (a, b) -> sqrt(a * a + b * b) }
+        val own = at(x, y)
+        val here = steep(x, y)
+        if (here < .02) return own
+        val (sx, sy) = slope(x, y).let { (a, b) -> a / here to b / here }
+        fun end(way: Int): Pair<Double, Int> {
+            var dropped = here > .05
+            for (k in 1..14) {
+                val i = floor(x + way * k * sx + .5).toInt()
+                val j = floor(y + way * k * sy + .5).toInt()
+                val now = steep(i, j)
+                if (now < (if (way < 0 && dropped) .035 else .02) || k == 14) return at(i, j) to k
+                dropped = dropped || now > .05
+            }
+            error("unreachable")
+        }
+        val (near, up) = end(1)
+        val (far, down) = end(-1)
+        val rise = near - far
+        if (rise < .15) return own
+        val outline = .5 - .3 * step(5.0, 10.0, (up + down).toDouble())
+        val one = if ((own - far) / rise < outline) far else near
+        return own + (one - own) * step(.15, .25, rise)
+    }
+
     fun blur(src: Img, lights: Img, b: Bokeh, w: Int, h: Int): Img {
         val d = b.depth
         val guide = Img(d.width, d.height).each { x, y, o ->
             for (j in 0..2) for (i in 0..2) for (c in 0..2) o[c] += src.at((x + (i + .5) / 3) / d.width, (y + (j + .5) / 3) / d.height, c) / 9
-            o[3] = d.values[y * d.width + x].toDouble()
+            o[3] = settled(d, x, y)
         }
         val steady = Img(d.width, d.height).each { x, y, o ->
             fun relief(r: Int): Double {
@@ -143,7 +181,7 @@ object ApertureReference {
                         val t = guide.read(bx + i, by + j, 3).toDouble()
                         val p2 = (bx + i - gx).pow(2) + (by + j - gy).pow(2)
                         val c2 = (0..2).sumOf { (guide.read(bx + i, by + j, it) - g[it]).pow(2) }
-                        var q = (exp(-c2 * 70) + .06 * exp(-((t - own) / .1).pow(2)) + 1e-5) * exp(-p2 * .12) * (steady.read(bx + i, by + j, 0) + 1e-3)
+                        var q = (exp(-c2 * 70) + .3 * exp(-((t - own) / .1).pow(2)) + 1e-5) * exp(-p2 * .12) * (steady.read(bx + i, by + j, 0) + 1e-3)
                         if (turn > 0) q *= exp(-((t - settled) / .05).pow(2)) + 1e-4
                         a += t * q
                         n += q

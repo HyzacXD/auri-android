@@ -11,6 +11,66 @@ layout(binding = 0) uniform highp sampler2D uSrc;
 layout(binding = 1) uniform highp sampler2D uDepth;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
+const float STEEP = 0.02;   // disparity per texel; floors and tables seen at an angle stay below it
+const float DROP = 0.05;    // as steep as an outline
+const int REACH = 14;
+
+float depthAt(ivec2 p) {
+    return texelFetch(uDepth, clamp(p, ivec2(0), textureSize(uDepth, 0) - 1), 0).r;
+}
+
+vec2 slopeAt(ivec2 p) {
+    return vec2(
+        2.0 * (depthAt(p + ivec2(1, 0)) - depthAt(p - ivec2(1, 0))) + depthAt(p + ivec2(1, 1)) - depthAt(p + ivec2(-1, 1))
+            + depthAt(p + ivec2(1, -1)) - depthAt(p + ivec2(-1, -1)),
+        2.0 * (depthAt(p + ivec2(0, 1)) - depthAt(p - ivec2(0, 1))) + depthAt(p + ivec2(1, 1)) - depthAt(p + ivec2(1, -1))
+            + depthAt(p + ivec2(-1, 1)) - depthAt(p + ivec2(-1, -1))
+    ) / 8.0;
+}
+
+// Follows a slope to where it levels out. x = disparity there, y = texels walked
+vec2 slopeEnd(ivec2 from, vec2 dir, bool down) {
+    vec2 at = vec2(from);
+    float d = depthAt(from);
+    float steps = 0.0;
+    bool dropped = length(slopeAt(from)) > DROP;
+    for (int k = 0; k < REACH; ++k) {
+        ivec2 next = ivec2(floor(at + dir + 0.5));
+        d = depthAt(next);
+        at += dir;
+        steps += 1.0;
+        float steep = length(slopeAt(next));
+        // Beyond the outline even a gentle slope is the background's own
+        if (steep < (down && dropped ? DROP * 0.7 : STEEP)) {
+            break;
+        }
+        dropped = dropped || steep > DROP;
+    }
+    return vec2(d, steps);
+}
+
+// The network does not draw an outline as a step but as a slope, a long one where a rounded or shiny rim ends the
+// subject. Taken literally the rim would be at half the distance of the background and be smeared into it. Every
+// texel of a slope therefore goes to the surface at one of its ends; long slopes have the outline near their far end.
+float settled(ivec2 gid) {
+    float d = depthAt(gid);
+    vec2 slope = slopeAt(gid);
+    float steep = length(slope);
+    if (steep < STEEP) {
+        return d;
+    }
+    vec2 up = slope / steep;
+    vec2 near = slopeEnd(gid, up, false);
+    vec2 far = slopeEnd(gid, -up, true);
+    float rise = near.x - far.x;
+    if (rise < 0.15) {
+        return d;
+    }
+    float outline = mix(0.5, 0.2, smoothstep(5.0, 10.0, near.y + far.y));
+    float one = (d - far.x) / rise < outline ? far.x : near.x;
+    return mix(d, one, smoothstep(0.15, 0.25, rise));
+}
+
 void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     ivec2 isize = imageSize(uOut);
@@ -25,5 +85,5 @@ void main() {
             c += textureLod(uSrc, (vec2(gid) + (vec2(float(i), float(j)) + 0.5) / 3.0) / size, 0.0).rgb;
         }
     }
-    imageStore(uOut, gid, vec4(c / 9.0, texelFetch(uDepth, gid, 0).r));
+    imageStore(uOut, gid, vec4(c / 9.0, settled(gid)));
 }

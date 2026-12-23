@@ -75,7 +75,7 @@ float settleEdge(vec3 g, vec2 gp, ivec2 last, float start) {
                 vec3 dc = t.rgb - g;
                 float off = (t.w - d) / 0.05;
                 float there = (t.w - own) / 0.1;
-                float w = (exp(-dot(dc, dc) * 70.0) + 0.06 * exp(-there * there) + 1.0e-5) * exp(-dot(dp, dp) * 0.12) * (texelFetch(uSteady, at, 0).r + 1.0e-3);
+                float w = (exp(-dot(dc, dc) * 70.0) + 0.3 * exp(-there * there) + 1.0e-5) * exp(-dot(dp, dp) * 0.12) * (texelFetch(uSteady, at, 0).r + 1.0e-3);
                 if (turn > 0) {
                     w *= exp(-off * off) + 1.0e-4;
                 }

@@ -2,7 +2,7 @@
 """Runs the app's own Virtual Aperture shaders on a computer: seconds instead of minutes on the emulator.
 
 Draws a sharp sheet whose outline lies more and more behind the focus, before a dark room, and measures how straight
-the outline stays. Needs OpenGL 4.3 and: pip install moderngl numpy pillow
+the outline stays, and whether a rounded rim is smeared into the room. Needs OpenGL 4.3 and: pip install moderngl numpy pillow
 
   scripts/blur_bench.py                     the shaders of this checkout
   scripts/blur_bench.py --shaders old new   compares folders holding the ap_*.comp files
@@ -22,6 +22,7 @@ W, H = 3200, 640            # the photo
 DW, DH = 518, 392           # the depth map
 FOCUS = .8
 OFFSETS = (.1, .12, .16, .2, .24, .3)
+SMEAR = .03                 # brightness, 0 to 1
 WANDER, STEP = 1.5, .3      # px of the photo, as in ApertureEngineInstrumentedTest
 
 ctx = moderngl.create_context(standalone=True, backend="egl", require=430)
@@ -119,6 +120,21 @@ def outline(picture):
     return np.array(found)
 
 
+def rim():
+    """A sheet in focus whose rounded rim the depth map draws as a long slope towards the background."""
+    photo, _ = sheet(0)
+    v, u = np.mgrid[0:DH, 0:DW] + .5
+    inward = (line(v / DH * H) - u / DW * W) * DW / W
+    return photo, np.where(inward > 0, FOCUS * (.55 + .45 * np.clip(inward / 9, 0, 1)), 0)
+
+
+def smear(picture):
+    """How much light of the sheet lies on the dark room beside it, and how much its rim lost."""
+    y = np.arange(100, H - 100)
+    at = lambda d: picture[y, (line(y + .5) + d).astype(int), 1].mean()
+    return at(20) - .05, .85 - at(-12)
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--shaders", nargs="+", default=[HERE], help="folders with the ap_*.comp files")
@@ -136,6 +152,12 @@ def main():
             good = good and ok
             print(f"  outline {behind:.2f} behind the focus: wanders {wander:5.2f} px, largest step {step:.2f} px{'' if ok else '   UNEVEN'}")
             crops.append(picture[150:510, 1700:2060])
+        picture = render(s, *rim())
+        beside, lost = smear(picture)
+        ok = beside < SMEAR and lost < SMEAR
+        good = good and ok
+        print(f"  rounded rim: {beside:.3f} of its light beside it, {lost:.3f} lost{'' if ok else '   SMEARED'}")
+        crops.append(picture[150:510, 1700:2060])
         rows.append(np.hstack(crops))
     if o.save:
         Image.fromarray((np.clip(np.vstack(rows), 0, 1) * 255 + .5).astype(np.uint8)).save(o.save)
