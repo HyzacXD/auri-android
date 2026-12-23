@@ -30,6 +30,7 @@ import com.auri.camera.multiframe.FrameAligner
 import com.auri.camera.multiframe.MappedImage
 import com.auri.camera.night.NightAccumulator
 import com.auri.camera.raw.DngWriter
+import com.auri.camera.raw.RawDepth
 import com.auri.camera.raw.RawDeveloper
 import com.auri.camera.raw.RawDevelopmentStyle
 import com.auri.camera.raw.RawFormat
@@ -180,7 +181,9 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
         val gain = if (meteredProduct > 0 && taken > 0) (meteredProduct / taken).coerceIn(1.0, 8.0).toFloat() else 1f
         return GpuContext.stills.submit {
             val upright = upright(this, RawDeveloper.developBurst(this, raws, style, exposureGain = gain).image, shot)
-            srgb(this, upright).use { image ->
+            val developed = srgb(this, upright)
+            val toned = if (style == RawDevelopmentStyle.RAW_HDR) developed.use { RawDepth.apply(this, it) } else developed
+            toned.use { image ->
                 val master = download(image)
                 master to pipeline.renderFull(this, image, params, exif, applyFrame = params.autoFrame)
             }
@@ -234,7 +237,7 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             else -> "HQ"
         }
         MediaExport.savePhoto(app, photo, exif, "${filterName(params)} · $tag", dng.takeIf { settings.saveRawDng.value }, params.ultraHdr)
-        val total = frames.size
+        val total = if (real) raws.size else frames.size
         val note = when (shot.mode) {
             CaptureMode.UP -> "Ultra Pixel: Merged $used/$total ${if (large != null) "RAW frames" else "frames"} (${(photo.width.toLong() * photo.height / 1e6).roundToInt()}MP)"
             CaptureMode.HQ_RAW -> if (real) "HQ RAW: Fused $used/$total 16-bit DNG frames" else "Lens has no RAW — fused $used/$total HQ frames"

@@ -411,6 +411,31 @@ class RawPipelineInstrumentedTest {
     }
 
     @Test
+    fun rawPhotosGetTheirDepthBack() = GpuContext.stills.run {
+        // A grey ramp with a strong red strip below
+        fun tones(from: Double, to: Double): FloatArray {
+            val w = 256
+            val data = FloatArray(w * 64 * 4) { i ->
+                val x = i / 4 % w
+                val v = (from + (to - from) * x / (w - 1)).toFloat()
+                when (i % 4) { 3 -> 1f; 0 -> v; else -> if (i / 4 / w < 48) v else v * 0.2f }
+            }
+            return uploadFloats(w, 64, data).use { a -> RawDepth.apply(this, a).use { downloadFloats(it) } }
+        }
+        val day = tones(0.0, 1.0)
+        fun grey(p: FloatArray, x: Int) = p[(10 * 256 + x) * 4]
+        assertEquals(0f, grey(day, 0), 0.002f)
+        assertEquals(1f, grey(day, 255), 0.002f)
+        assertEquals("shadows are deeper", 0.050f, grey(day, 25), 0.004f)
+        assertEquals("the bright half stays", 0.85f, grey(day, 204), 0.01f)
+        for (x in 1..255) assertTrue("detail at $x", grey(day, x) - grey(day, x - 1) > 0.3f / 255 - 0.0006f)
+        val red = (56 * 256 + 128) * 4
+        assertEquals("strong colours stay as strong", 5f, day[red] / day[red + 1], 0.1f)
+        val night = tones(0.0, 0.1)
+        assertTrue("a dark scene is hardly darkened", grey(night, 200) > 0.078f * 0.8f)
+    }
+
+    @Test
     fun allFourStylesDngFromStorageAndStripParityOnGpu() {
         val w = 256
         val h = 256
