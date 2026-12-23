@@ -46,6 +46,13 @@ object RawDeveloper {
     const val STRIP_HALO_ROWS: Int = 96
 
     /**
+     * Bench, noise in black: 1.00 to 0.45 levels at ISO 400, 1.33 to 0.61 at 800, 1.58 to 0.73 at 1600. Black cloth keeps
+     * 96, 91 and 76 % of its contrast (99, 96, 90 before); with full strength in the later passes only 56 % at ISO 1600.
+     */
+    private const val ENLARGED_SHADOW_NR = 0.5f
+    private const val ENLARGED_LATER_NR = 0.25f
+
+    /**
      * Develops a single [RawFrame] on the active [Gpu] thread.
      *
      * @param exposureGain Optional linear exposure gain applied after Bayer unpack/merge (default `1.0f`;
@@ -615,13 +622,13 @@ object RawDeveloper {
 
     /**
      * Stages 1b, 3 and 5: finished colours of a strip of [camRgb], which it closes. [fullW], [fullH] and [stripYOffset]
-     * count pixels of [camRgb], which may be larger than the frame's own. [smoothColour]: for colours merged from single
-     * measurements, see `sr_raw_colour`.
+     * count pixels of [camRgb], which may be larger than the frame's own. [enlarged]: twice the size, merged from single
+     * measurements; see `sr_raw_colour` and [runMultiScaleDenoise].
      */
     internal fun developCameraRgb(
         gpu: Gpu, camRgb: GpuImage, refFrame: RawFrame, fullW: Int, fullH: Int, stripYOffset: Int, invSqrtN: Float,
         color: RawColorScience.ResolvedColor, postMergeGain: Float, lscTex: GpuImage, styleParams: RawStyleParams, ltmPreGain: Float,
-        smoothColour: Boolean = false
+        enlarged: Boolean = false
     ): Pair<GpuImage, Triple<Double, Double, Double>> {
         val w = camRgb.width
         val h = camRgb.height
@@ -660,7 +667,7 @@ object RawDeveloper {
                 throw t
             }
         }
-        if (smoothColour) linSrgb = linSrgb.use { src ->
+        if (enlarged) linSrgb = linSrgb.use { src ->
             gpu.image(w, h, Fmt.RGBA16F, linear = true).also {
                 gpu.dispatch("sr_raw_colour.comp", listOf(it), listOf(src)) {}
                 gpu.barrier()
@@ -685,7 +692,8 @@ object RawDeveloper {
                 stripYOffset = stripYOffset,
                 styleParams = styleParams,
                 propNoise = propNoise,
-                invSqrtN = invSqrtN
+                invSqrtN = invSqrtN,
+                enlarged = enlarged
             )
         } else {
             linSrgb
@@ -758,6 +766,8 @@ object RawDeveloper {
      * - `chromaNr in (0, 0.30)` (`PROCESS_ZERO`, `NIGHT_RAW`): 2 passes at steps `1, 2` (9x9 support)
      * - Luma NR & moire run ONLY on pass 0 (`step == 1`), so luminance is strictly untouched on
      *   chroma-only passes and whenever `luminanceNoiseReductionAmount == 0`.
+     * - [enlarged]: the picture has twice the frame's width and height, so its grain is wider than step 1 reaches. Luma NR
+     *   then runs on every pass, and more strongly in dark areas, whose noise the tone mapping lifts.
      */
     private fun runMultiScaleDenoise(
         gpu: Gpu,
@@ -769,7 +779,8 @@ object RawDeveloper {
         stripYOffset: Int,
         styleParams: RawStyleParams,
         propNoise: RawColorScience.PropagatedYCoCgNoise,
-        invSqrtN: Float
+        invSqrtN: Float,
+        enlarged: Boolean
     ): GpuImage {
         val cNr = styleParams.colorNoiseReductionAmount
         val steps: IntArray
@@ -812,7 +823,8 @@ object RawDeveloper {
                         float("uMoireAmount", if (pass == 0) styleParams.moireReductionAmount else 0f)
                         float("uChromaNr", cNr)
                         float("uChromaMix", mixes[pass])
-                        float("uLumaNr", if (pass == 0) styleParams.luminanceNoiseReductionAmount else 0f)
+                        float("uLumaNr", styleParams.luminanceNoiseReductionAmount * (if (pass == 0) 1f else if (enlarged) ENLARGED_LATER_NR else 0f))
+                        float("uShadowNr", if (enlarged) ENLARGED_SHADOW_NR else 0f)
                         vec3("uNoiseS", propNoise.sY, propNoise.sCo, propNoise.sCg)
                         vec3("uNoiseO", propNoise.oY, propNoise.oCo, propNoise.oCg)
                         float("uInvSqrtN", invSqrtN)

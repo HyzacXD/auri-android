@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -302,6 +304,43 @@ class LabScreensInstrumentedTest {
             settings.setShowGrid(grid)
             settings.setNormalAlgo(algo)
         }
+    }
+
+    @Test
+    fun updatePageExplainsThePermissionFirst() {
+        val said = ArrayList<String>()
+        var may = false
+        var state by androidx.compose.runtime.mutableStateOf<com.auri.camera.update.UpdateState>(com.auri.camera.update.UpdateState.Idle)
+        val release = com.auri.camera.update.Release(99, "9.9", "https://github.com/HyzacXD/auri-android/releases/tag/v9.9")
+        val details = com.auri.camera.update.ReleaseDetails("## New\n- **Night** is better", com.auri.camera.update.ReleaseApk("", 104_536_580, null))
+        rule.setContent {
+            AuriTheme {
+                com.auri.camera.ui.settings.UpdateScreen(
+                    release, details, null, state, { may }, { said += "allow" }, { said += "download" }, { said += "cancel" }, { said += "install" },
+                    { said += "retry" }, { said += "github" }, { said += "close" }
+                )
+            }
+        }
+        rule.onNodeWithText("Night is better").assertIsDisplayed()
+        shot("update")
+        val button = androidx.compose.ui.test.hasText("Download and Install", substring = true)
+        rule.onNode(button).performClick()
+        rule.onNodeWithText("Let Auri install its updates?").assertIsDisplayed()
+        shot("update_why")
+        assertEquals("nothing before the explanation", emptyList<String>(), said)
+        rule.onNodeWithText("Use GitHub Instead").performClick()
+        rule.onNode(button).performClick()
+        rule.onNodeWithText("Continue").performClick()
+        may = true
+        rule.onNode(button).performClick()
+        assertEquals(listOf("github", "allow", "download"), said)
+        state = com.auri.camera.update.UpdateState.Loading(40_000_000, 104_536_580)
+        shot("update_loading")
+        rule.onNodeWithText("Cancel").performClick()
+        state = com.auri.camera.update.UpdateState.Ready(99, java.io.File("x"), false)
+        rule.onNodeWithText("Install").performClick()
+        rule.onNodeWithText("Settings").performClick()
+        assertEquals(listOf("cancel", "install", "close"), said.takeLast(3))
     }
 
     @Test

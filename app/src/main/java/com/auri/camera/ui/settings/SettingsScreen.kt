@@ -71,7 +71,7 @@ import com.auri.camera.ui.common.white
 import com.auri.camera.ui.lab.LabViewModel
 import com.auri.camera.update.Release
 import com.auri.camera.update.UpdateChannel
-import com.auri.camera.update.openRelease
+import com.auri.camera.update.Updater
 import com.auri.camera.BuildConfig
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
@@ -82,13 +82,14 @@ fun SettingsScreen(
     settings: AppSettings, library: LibraryStore, hardwareReport: () -> String, onOpenFrames: () -> Unit, onReplayIntro: () -> Unit, onClose: () -> Unit,
     update: Release? = null, onReport: () -> Unit = {},
     updateStatus: String? = null, onCheckNow: () -> Unit = {},
-    fullResTest: String? = null, onTestFullRes: () -> Unit = {}
+    fullResTest: String? = null, onTestFullRes: () -> Unit = {}, onOpenUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var clearing by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<String?>(null) }
     val assets by library.assets.collectAsStateWithLifecycle()
     val used by library.totalBytes.collectAsStateWithLifecycle()
+    val updateFile by Updater.leftover.collectAsStateWithLifecycle()
     BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().background(AuriColors.sheet).systemBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         TopBar("Camera Settings", end = { BarButton("Done", onClick = onClose) })
@@ -126,9 +127,11 @@ fun SettingsScreen(
                     "Storage Limit", settings.auriLibraryCapGB, AppSettings.libraryCapSteps, { if (it == 0.0) "Unlimited" else "${it.toInt()} GB" },
                     settings::setAuriLibraryCapGB
                 )
-                Line { Text("Used: ${Formatter.formatShortFileSize(context, used)} · ${LabViewModel.photos(assets.size)}", color = white(0.6f), fontSize = 14.sp) }
-                Line(Modifier.tap(assets.isNotEmpty()) { clearing = true }) {
-                    Text("Clear Auri Library", color = AuriColors.destructive.copy(alpha = if (assets.isEmpty()) 0.4f else 1f), fontSize = 14.sp)
+                Line { Text("Used: ${Formatter.formatShortFileSize(context, used)} · ${LabViewModel.photos(assets.size)}" +
+                    if (updateFile > 0) " · Update file: ${Formatter.formatShortFileSize(context, updateFile)}" else "", color = white(0.6f), fontSize = 14.sp) }
+                val any = assets.isNotEmpty() || updateFile > 0
+                Line(Modifier.tap(any) { if (assets.isEmpty()) Updater.clear(context.applicationContext) else clearing = true }) {
+                    Text(if (assets.isEmpty() && any) "Delete Update File" else "Clear Auri Library", color = AuriColors.destructive.copy(alpha = if (any) 1f else 0.4f), fontSize = 14.sp)
                 }
             }
             Section("LEICA & XPAN FRAMES") {
@@ -162,7 +165,7 @@ fun SettingsScreen(
                 Choice("Capture Engine", settings.normalAlgo, NormalAlgo.entries, { it.label }, settings::setNormalAlgo)
             }
             Section("SYSTEM") {
-                Line(if (update == null) Modifier else Modifier.tap { openRelease(context, update) }) {
+                Line(if (update == null) Modifier else Modifier.tap(onClick = onOpenUpdate)) {
                     Text("Version ${BuildConfig.VERSION_NAME}", Modifier.weight(1f), Color.White, 14.sp)
                     if (update != null) Text("Get ${update.versionName}", color = XPanTheme.orange, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
@@ -202,7 +205,10 @@ fun SettingsScreen(
     if (clearing) Confirm(
         "Clear Auri Library?", "Deletes every editable master in Auri, favorites included. Photos already saved to your gallery stay there.",
         "Delete ${LabViewModel.photos(assets.size)}", { clearing = false }
-    ) { library.clearAll() }
+    ) {
+        library.clearAll()
+        Updater.clear(context.applicationContext)
+    }
 }
 
 @Composable

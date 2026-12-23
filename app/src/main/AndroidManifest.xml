@@ -6,8 +6,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
-    <!-- Only for update/Updates.kt, which reads one file from GitHub. Nothing else in the app may go online. -->
+    <!-- Only for the update folder: a small file from GitHub, and a new version if the user wants it. Nothing else in the app may go online. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets Auri open Android's installer for its own updates. The user has to allow it, and confirms every update. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission
         android:name="android.permission.ACCESS_NETWORK_STATE"
         tools:node="remove" />
@@ -76,6 +78,16 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_files" />
+        </provider>
 
         <service
             android:name=".camera.PhotoQueueService"

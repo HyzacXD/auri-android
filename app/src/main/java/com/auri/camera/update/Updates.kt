@@ -10,7 +10,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -37,12 +39,13 @@ sealed interface UpdateAnswer {
     data object NoConnection : UpdateAnswer
 }
 
-/** The only thing in the app that goes online: reads one public file and sends nothing. */
+/** The only thing in the app that goes online: reads public files on GitHub and sends nothing. */
 object Updates {
     private const val TAG = "AuriUpdate"
     private const val FILE = "https://raw.githubusercontent.com/HyzacXD/auri-android/main/update.json"
-    private const val PAGES = "https://github.com/HyzacXD/auri-android/releases/"
-    private const val MAX_BYTES = 64 * 1024
+    private const val API = "https://api.github.com/repos/HyzacXD/auri-android/releases/tags/"
+    internal const val PAGES = "https://github.com/HyzacXD/auri-android/releases/"
+    private const val MAX_BYTES = 256 * 1024
     private val json = Json { ignoreUnknownKeys = true }
 
     private val finished = Regex("""\d+(\.\d+)*""")
@@ -68,28 +71,65 @@ object Updates {
         }
     }
 
-    private fun read(): String {
-        val c = URL(FILE).openConnection() as HttpURLConnection
-        try {
+    private fun read(): String = text(FILE)
+
+    /** The release notes and the file of [release]. */
+    @Throws(IOException::class)
+    fun details(release: Release): ReleaseDetails? {
+        val tag = release.url.removePrefix(PAGES + "tag/")
+        if (!Regex("""[\w.-]+""").matches(tag)) return null
+        return ReleaseDetails.parse(text(API + tag), BuildConfig.SNAPDRAGON)
+    }
+
+    private fun text(address: String): String = open(address).use { stream ->
+        val buffer = ByteArray(MAX_BYTES)
+        var n = 0
+        while (n < buffer.size) {
+            val got = stream.read(buffer, n, buffer.size - n)
+            if (got < 0) break
+            n += got
+        }
+        buffer.decodeToString(0, n)
+    }
+
+    /** GitHub keeps its files on another of its addresses. */
+    internal fun allowed(url: URL) =
+        url.protocol == "https" && (url.host == "github.com" || url.host == "api.github.com" || url.host.endsWith(".githubusercontent.com"))
+
+    @Throws(IOException::class)
+    fun open(address: String): InputStream {
+        var url = URL(address)
+        repeat(4) {
+            if (!allowed(url)) throw IOException("not GitHub: ${url.host}")
+            val c = url.openConnection() as HttpURLConnection
             c.connectTimeout = 8_000
-            c.readTimeout = 8_000
+            c.readTimeout = 15_000
             c.instanceFollowRedirects = false
             // The default names the phone's model and system version
             c.setRequestProperty("User-Agent", "Auri")
-            if (c.responseCode != HttpURLConnection.HTTP_OK) throw IOException("status ${c.responseCode}")
-            val bytes = c.inputStream.use { stream ->
-                val buffer = ByteArray(MAX_BYTES)
-                var n = 0
-                while (n < buffer.size) {
-                    val got = stream.read(buffer, n, buffer.size - n)
-                    if (got < 0) break
-                    n += got
+            // Otherwise the length may be that of a packed answer
+            c.setRequestProperty("Accept-Encoding", "identity")
+            val next = try {
+                when (val status = c.responseCode) {
+                    HttpURLConnection.HTTP_OK -> return Closing(c)
+                    301, 302, 303, 307, 308 -> URL(url, c.getHeaderField("Location") ?: throw IOException("no address"))
+                    else -> throw IOException("status $status")
                 }
-                buffer.copyOf(n)
+            } catch (e: IOException) {
+                c.disconnect()
+                throw e
             }
-            return bytes.decodeToString()
-        } finally {
             c.disconnect()
+            url = next
+        }
+        throw IOException("too many redirects")
+    }
+
+    private class Closing(private val c: HttpURLConnection) : FilterInputStream(c.inputStream) {
+        // Closing alone would first read the rest of a cancelled download
+        override fun close() {
+            c.disconnect()
+            super.close()
         }
     }
 }

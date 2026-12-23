@@ -164,7 +164,7 @@ object RawSuperRes {
         val noise = 1f / sqrt(max(1f, count * 0.5f))
         val (developed, _) = RawDeveloper.developCameraRgb(
             gpu, merged, first, outW, outH, top, noise, setup.color, setup.postMergeGain, setup.lscTex, setup.styleParams, setup.ltmPreGain,
-            smoothColour = true
+            enlarged = true
         )
         val bitmap = developed.use { CiOps.crop(gpu, it, 0, y0 - top, outW, y1 - y0) }.use {
             if (orientation in 2..8) RawDeveloper.applyOrientationShader(gpu, it, orientation).use { t -> gpu.download(t) } else gpu.download(it)

@@ -49,6 +49,8 @@ class RawSuperResInstrumentedTest {
             val d = (x - 375) * (x - 375) + (y - 110) * (y - 110)
             val v = .28 + .22 * cos(d * .0075)
             r = v; g = v * .9; b = v * .75
+        } else if (x > 425 && y in 230.0..345.0) {
+            r = .012; g = .012; b = .012
         } else if (y > 350) {
             r = .35; g = .35; b = .35
         } else {
@@ -131,6 +133,7 @@ class RawSuperResInstrumentedTest {
     }
 
     private val flat = intArrayOf(20, 356, 490, 378)
+    private val black = intArrayOf(435, 240, 500, 335)
     private val areas = mapOf(
         "cloth" to intArrayOf(24, 24, 216, 176), "rings" to intArrayOf(264, 24, 486, 196),
         "leaves" to intArrayOf(20, 210, 280, 340)
@@ -192,6 +195,20 @@ class RawSuperResInstrumentedTest {
                 assertTrue("orientation $o, $what: differs by $worst", worst <= 1)
             }
         }
+    }
+
+    /** The look lifts shadows and their noise with them. */
+    @Test
+    fun blackThingsStayClean() {
+        val frames = burst()
+        val large = noise(pixels(merge(frames, style = RawDevelopmentStyle.RAW_HDR)), black)
+        val small = GpuContext.stills.run {
+            RawDeveloper.developBurst(this, frames, RawDevelopmentStyle.RAW_HDR, preferredRefIndex = 0, printTiming = false).use { download(it.image) }
+        }
+        // Every pixel twice in both directions, for the same way of measuring
+        val same = noise(pixels(Bitmap.createScaledBitmap(small, w * 2, h * 2, false)), black)
+        Log.i(TAG, "[TEST] noise in black: %.2f, HQ RAW %.2f".format(large, same))
+        assertTrue("$large against $same", large < same * .75)
     }
 
     /** The look must be the one of HQ RAW, only larger. */

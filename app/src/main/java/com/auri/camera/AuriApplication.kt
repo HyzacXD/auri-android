@@ -8,6 +8,8 @@ import com.auri.camera.camera.CameraEngine
 import com.auri.camera.gpu.GpuContext
 import com.auri.camera.model.AppSettings
 import com.auri.camera.ui.camera.CameraViewModel
+import com.auri.camera.update.Updater
+import kotlin.concurrent.thread
 
 class AuriApplication : Application() {
     val sounds by lazy { AuriSounds(this, AppSettings.shared) }
@@ -26,5 +28,6 @@ class AuriApplication : Application() {
         GpuContext.init(this)
         ApertureDepthEstimator.sharedModel = { NpuDepthModel(this) }
         AppSettings.init(this)
+        thread(name = "updates") { Updater.tidy(this) }
     }
 }

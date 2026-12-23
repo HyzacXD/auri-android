@@ -29,6 +29,7 @@ uniform float uMoireAmount;
 uniform float uChromaNr;
 uniform float uChromaMix; // Per-pass blend factor [0, 1]
 uniform float uLumaNr;
+uniform float uShadowNr;     // Least luma blend where noise is large against the brightness (0 = off)
 uniform vec3 uNoiseS;     // Propagated (sY, sCo, sCg)
 uniform vec3 uNoiseO;     // Propagated (oY, oCo, oCg)
 uniform float uInvSqrtN;  // 1.0 / sqrt(mergedFrames)
@@ -202,6 +203,7 @@ void main() {
     float outY = yCenter;
     if (uLumaNr > 1.0e-5 && lumaW > 1.0e-6) {
         float lMix = clamp(uLumaNr * 2.2, 0.0, 0.85);
+        lMix = max(lMix, uShadowNr * smoothstep(0.01, 0.04, sigY / max(yPos, 1.0e-4)));
         outY = mix(yCenter, lumaSum / lumaW, lMix);
     }
 

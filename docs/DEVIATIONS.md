@@ -86,6 +86,8 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **Sizes a camera does not list** cannot be tried: Android quietly replaces them by a listed one at most 1920 pixels wide.
 - **Ultra Pixel from RAW** is new; iOS merges finished pictures. Where a lens offers RAW (unzoomed, no full-resolution mode), six RAW frames are merged at twice the size in linear light, each pixel counting mostly for the colour it measured (`RawSuperRes`), then developed like HQ RAW. One JPEG is taken along as a fallback. A DNG saved with it is the first frame alone.
 - **Placeholders** are new: a photo in processing shows in the Auri Library at once, with a progress ring, in memory only. The finished photo takes its place under the same id. The gallery gets finished photos only.
+- **Ultra Pixel from RAW** removes more brightness noise than HQ RAW, mostly in dark areas: at twice the size the grain is wider, and the look lifts shadows.
+- **Updates** are installed from within the app (`update/Updater.kt`), after an explanation and Android's own permission. The file is checked against GitHub's checksum and Auri's signature, lies in the cache, and goes at the next start.
 
 ## Lanes 9 and 11 — camera screen, intro, overlays, sound
 

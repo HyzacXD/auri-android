@@ -360,6 +360,11 @@ class CameraScreenInstrumentedTest {
             assertEquals(p, onMain { vm.page })
             assertEquals("the camera rests only under the Lab", p != CameraViewModel.Page.LAB, vm.engine.status.value.isRunning)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            if (p == CameraViewModel.Page.UPDATE) {
+                waitFor { vm.page == CameraViewModel.Page.SETTINGS }
+                Thread.sleep(600)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
             waitFor { vm.page == null }
         }
         running()

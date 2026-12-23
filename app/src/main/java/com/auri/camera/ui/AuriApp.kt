@@ -44,6 +44,7 @@ import com.auri.camera.ui.lab.LabRoot
 import com.auri.camera.ui.lab.LabViewModel
 import com.auri.camera.ui.settings.FramePickerScreen
 import com.auri.camera.ui.settings.SettingsScreen
+import com.auri.camera.ui.settings.UpdatePage
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -111,8 +112,9 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
             Page.SETTINGS.name -> SettingsScreen(
                 vm.settings, vm.library, vm.engine::hardwareReport, { vm.open(Page.FRAMES) },
                 vm::replayIntro, vm::closePage, vm.update, vm::reportProblem, vm.updateStatus, vm::checkNow,
-                vm.engine.fullResTest.collectAsStateWithLifecycle().value, vm.engine::testFullRes
+                vm.engine.fullResTest.collectAsStateWithLifecycle().value, vm.engine::testFullRes, { vm.open(Page.UPDATE) }
             )
+            Page.UPDATE.name -> UpdatePage(vm.update, vm.updateStatus, vm::checkNow) { vm.open(Page.SETTINGS) }
             Page.FRAMES.name -> {
                 val last by vm.engine.lastPhoto.collectAsStateWithLifecycle()
                 FramePickerScreen(vm.settings, last?.picture, last?.exif ?: ExifMetadata(), vm::closePage)

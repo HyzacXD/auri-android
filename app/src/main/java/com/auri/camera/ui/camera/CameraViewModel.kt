@@ -40,7 +40,6 @@ import com.auri.camera.ui.lab.LabSource
 import com.auri.camera.update.Release
 import com.auri.camera.update.UpdateAnswer
 import com.auri.camera.update.Updates
-import com.auri.camera.update.openRelease
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +55,7 @@ import kotlinx.coroutines.withContext
 /** State and choreography of the camera screen (`GCamCameraView`). Main thread. */
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
     enum class Sheet { FILTER, PRO, MORE, APERTURE }
-    enum class Page { SETTINGS, FRAMES, LOOKS, LAB }
+    enum class Page { SETTINGS, FRAMES, LOOKS, LAB, UPDATE }
 
     val settings = AppSettings.shared
     val catalog = LutCatalog.getInstance(app)
@@ -262,7 +261,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         update = found
         if (found == null) return
         free()
-        if (s.announce(found.versionCode)) show("Auri ${found.versionName} is out · Tap to get it", 8_000) { openRelease(auri, found) }
+        if (s.announce(found.versionCode)) show("Auri ${found.versionName} is out · Tap to get it", 8_000) { open(Page.UPDATE) }
     }
 
     /** What "Check Now" in the settings found. */
