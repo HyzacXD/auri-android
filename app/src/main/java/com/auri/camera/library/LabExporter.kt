@@ -10,6 +10,7 @@ import com.auri.camera.model.ExifMetadata
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.RenderParams
 import com.auri.camera.catalog.LutCatalog
+import com.auri.camera.raw.RawDepth
 import com.auri.camera.raw.RawDeveloper
 import com.auri.camera.raw.RawDevelopmentStyle
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,7 @@ class LabExporter(context: Context) {
             GpuContext.stills.submit {
                 RawDeveloper.developDng(this, dng, style, isoOverride = (exif.iso ?: 100).toFloat()).use { d ->
                     if (d.image.linear) CiOps.linearToSrgb(this, d.image).use { pipeline.renderFull(this, it, params, exif) }
+                    else if (style == RawDevelopmentStyle.RAW_HDR) RawDepth.apply(this, d.image).use { pipeline.renderFull(this, it, params, exif) }
                     else pipeline.renderFull(this, d.image, params, exif)
                 }
             }
