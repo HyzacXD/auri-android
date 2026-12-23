@@ -1,5 +1,7 @@
 package com.auri.camera.camera
 
+import android.util.Size
+import android.graphics.BitmapFactory
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
@@ -48,6 +50,7 @@ import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -133,7 +136,15 @@ class CameraEngine(
     private var route: LensRoute? = null
     private var wanted = false
     private var mode = CaptureMode.NORMAL
-    private var maxResolution = false
+    /** The full-resolution session asked for. */
+    private var fullRoute: FullRoute? = null
+    private val fullMemory by lazy { FullResMemory.of(app) }
+    private var trial: Job? = null
+
+    private class FullRoute(val route: LensRoute, val full: FullRes) {
+        val camera get() = route.camera.id
+        override fun toString() = "${full.way} ${full.size} on camera ${route.camera.id}"
+    }
     private var bringUpJob: Job? = null
     private var surface: Surface? = null
     /** Cameras that did not work here, passed over where a lens has another way. */
@@ -193,6 +204,7 @@ class CameraEngine(
         if (leaving && gate.pending > 0) PhotoQueueService.start(app)
         onCamera {
             wanted = false
+            trial?.cancel()
             visible = false
             stopBurst()
             night?.let { it.stop = true }
@@ -279,7 +291,8 @@ class CameraEngine(
         val target = (if (front) lenses.front else if (_status.value.macro) lenses.ultraWide else lens ?: lenses.wide)
             ?: lenses.wide ?: lenses.front ?: throw IOException("This phone has no usable camera")
         var failure: Exception? = null
-        for (r in target.routes) {
+        val full = fullRoute
+        for (r in target.routes.sortedBy { full != null && it.camera.id != full.route.camera.id }) {
             val t = traits[r.camera.id] ?: continue
             if (t.id in refused && r !== target.routes.last()) continue
             for (plan in plans(t)) {
@@ -371,7 +384,7 @@ class CameraEngine(
         val view = t.previewSize(VIEW)
         val raw = t.rawSize.takeIf { t.info.hasRaw }
         return listOfNotNull(
-            if (maxResolution) StreamPlan(view, t.maxJpegSize, null, maxResolution = true) else null,
+            fullRoute?.takeIf { it.route.camera.id == t.id }?.let { StreamPlan(view, it.full.size, null, it.full) },
             StreamPlan(view, t.jpegSize, raw), StreamPlan(view, t.jpegSize, null), StreamPlan(t.previewSize(1280), t.jpegSize, null)
         ).distinct()
     }
@@ -386,7 +399,7 @@ class CameraEngine(
         _status.update {
             it.copy(
                 isRunning = true, problem = null, hasFlash = t.hasFlash, canFocusManually = t.info.hasManualSensor && t.info.nearestFocus > 0,
-                canExposeManually = t.info.hasManualSensor, maxPhotoMP = ((t.maxJpegSize ?: t.jpegSize)?.let { s -> s.width * s.height / 1e6 } ?: 12.0).roundToInt(),
+                canExposeManually = t.info.hasManualSensor, maxPhotoMP = ((fullRoutes().firstOrNull()?.full?.size ?: t.jpegSize)?.let { s -> s.width * s.height / 1e6 } ?: 12.0).roundToInt(),
                 lensTag = if (it.macro) PhysicalLensKind.MACRO.rawValue else l.kind.rawValue
             )
         }
@@ -631,6 +644,7 @@ class CameraEngine(
         // At once: a shutter press right behind this must find the camera restarting and wait for it.
         // A long exposure that is still being finished needs the viewfinder thread, not the camera
         if (streams) restart()
+        if (to == CaptureMode.UP) tryFullRes()
     }
 
     /** The long exposure scene decides the size of the stream. */
@@ -640,6 +654,8 @@ class CameraEngine(
 
     fun triggerCapture(m: CaptureMode) {
         scope.launch {
+            // A photo is worth more than the trial
+            trial?.cancelAndJoin()
             // Pressed while a lens or mode change is under way: the photo follows as soon as the camera is ready
             if (!ready()) withTimeoutOrNull(READY_LIMIT) { while (!ready()) delay(20) } ?: return@launch
             capture(m)
@@ -805,7 +821,7 @@ class CameraEngine(
     fun startBurstCapture(m: CaptureMode) {
         if (m != CaptureMode.NORMAL && m != CaptureMode.FAST) return triggerCapture(m)
         onCamera {
-            if (gate.isExclusive || !link.isRunning) return@onCamera
+            if (gate.isExclusive || !link.isRunning || trial?.isActive == true) return@onCamera
             stopBurst()
             val raw = m == CaptureMode.NORMAL && (settings.normalAlgo.value != NormalAlgo.HARDWARE_ISP || settings.saveRawDng.value)
             developToken++
@@ -834,7 +850,7 @@ class CameraEngine(
     private suspend fun runBurst(m: CaptureMode) {
         val isUp = m == CaptureMode.UP
         val s0 = shot(m)
-        val native = isUp && s0.traits.maxJpegSize != null
+        val native = isUp && fullRoutes().isNotEmpty()
         feedback.shutter(isCurtain = true, isX2D = !s0.params.body.isXPan)
         val label = when {
             m == CaptureMode.HQ_RAW -> "HQ RAW · Burst"
@@ -844,40 +860,49 @@ class CameraEngine(
         }
         _capture.update { it.copy(isCapturing = true, hqFrames = 0, hqTarget = 0, progress = 0.05, label = label) }
         _fx.update { it.copy(frozenFrame = live.snapshot()) }
-        val full = native && useMaxResolution(true)
+        var full = if (native) startFullRes() else null
         var held = false
         try {
             val raw = m == CaptureMode.HQ_RAW && rawUsable()
-            val count = when {
-                isUp -> if (full) 4 else 6
-                m == CaptureMode.HQ_RAW -> 3
-                else -> if (s0.params.body.isXPan) 5 else 4
-            }
-            _capture.update { it.copy(hqTarget = count) }
-            held = holdFocus(250)
-            setSpecial { it.copy(aeLock = true, awbLock = true) }
-            val spec = StillSpec(!raw, raw, if (full) StillQuality.BEST else StillQuality.MERGE, current(), s0.rotation, full)
-            val shots = link.shoot(List(count) { spec })
-            for ((i, p) in shots.withIndex()) scope.launch {
-                try {
-                    p.exposed.await()
-                } catch (_: IOException) {
-                    return@launch
+            var taken: Int
+            var frames: List<Frame>
+            while (true) {
+                val way = full
+                val count = when {
+                    isUp -> if (way != null) 4 else 6
+                    m == CaptureMode.HQ_RAW -> 3
+                    else -> if (s0.params.body.isXPan) 5 else 4
                 }
-                _capture.update {
-                    val done = max(it.hqFrames, i + 1)
-                    it.copy(
-                        hqFrames = done, progress = 0.40 * done / count,
-                        label = if (done < count) it.label else if (isUp) "ULTRA PIXEL · Receiving Burst..." else "HQ · Receiving Burst..."
-                    )
+                _capture.update { it.copy(hqFrames = 0, hqTarget = count, label = if (native && way == null) "ULTRA PIXEL · Burst" else label) }
+                held = holdFocus(250)
+                setSpecial { it.copy(aeLock = true, awbLock = true) }
+                val quality = if (way != null) StillQuality.BEST else StillQuality.MERGE
+                frames = expose(StillSpec(!raw, raw, quality, current(), s0.rotation, way?.full), count) { exposed ->
+                    _capture.update {
+                        val done = max(it.hqFrames, exposed)
+                        it.copy(
+                            hqFrames = done, progress = 0.40 * done / count,
+                            label = if (done < count) it.label else if (isUp) "ULTRA PIXEL · Receiving Burst..." else "HQ · Receiving Burst..."
+                        )
+                    }
+                    feedback.haptic(Haptic.LIGHT)
                 }
-                feedback.haptic(Haptic.LIGHT)
+                taken = count
+                if (way == null) break
+                if (isFull(frames, way.full)) {
+                    fullMemory.worked(way.camera, way.full.way)
+                    break
+                }
+                Log.w(TAG, "full resolution through $way did not deliver")
+                fullMemory.failed(way.camera, way.full.way)
+                setSpecial(null)
+                if (held) releaseFocus()
+                held = false
+                full = startFullRes()
             }
-            val timeout = SHOT_LIMIT + (count * (spec.controls.exposure?.sec ?: exposure.sec) * 1000).toLong() + if (full) 6_000 else 0
-            val frames = shots.mapNotNull { tryAwait(it, timeout) }.filter { it.jpeg != null || it.raw != null }
             if (frames.isEmpty()) throw IOException("No burst frames captured")
             val size = frames.sumOf { (it.jpeg?.size ?: 0) + if (it.raw != null) rawBytes() else 0L }
-            val job = MergeJob(s0, size, frames, count, if (isUp && !full) 2.0 else 1.0)
+            val job = MergeJob(s0, size, frames, taken, if (isUp && full == null) 2.0 else 1.0)
             if (isUp) {
                 // The largest pictures of the app: nothing else may be processed or taken meanwhile
                 _capture.update { it.copy(label = "ULTRA PIXEL · Aligning & Merging...", progress = 0.56) }
@@ -890,18 +915,162 @@ class CameraEngine(
             withContext(NonCancellable) {
                 setSpecial(null)
                 if (held) releaseFocus()
-                if (full) useMaxResolution(false)
+                if (native) endFullRes()
             }
         }
     }
 
-    /** Restarts the session for the full-resolution sensor mode, or back. `false` when the camera refused it. */
-    private suspend fun useMaxResolution(on: Boolean): Boolean {
-        maxResolution = on
+    /** Takes [count] photos of the same kind and returns those that arrived. [onExposed] gets how many were exposed. */
+    private suspend fun expose(spec: StillSpec, count: Int, onExposed: (Int) -> Unit = {}): List<Frame> {
+        val shots = link.shoot(List(count) { spec })
+        for ((i, p) in shots.withIndex()) scope.launch {
+            try {
+                p.exposed.await()
+            } catch (_: IOException) {
+                return@launch
+            }
+            onExposed(i + 1)
+        }
+        val timeout = SHOT_LIMIT + (count * (spec.controls.exposure?.sec ?: exposure.sec) * 1000).toLong() + if (spec.fullRes != null) 6_000 else 0
+        var missing = false
+        return shots.mapNotNull { p ->
+            // A way that does not work must not cost the full wait four times
+            tryAwait(p, if (spec.fullRes != null && missing) 500 else timeout).also { if (it == null) missing = true }
+        }.filter { it.jpeg != null || it.raw != null }
+    }
+
+    // --- full resolution
+
+    /** Nothing is known yet about this phone's ways to the full resolution. */
+    val wantsFullResTrial get() = fullMemory.isEmpty
+
+    private val _fullResTest = MutableStateFlow<String?>(null)
+    /** What the test in Settings found, or that it is running. */
+    val fullResTest: StateFlow<String?> = _fullResTest
+
+    /** Finds out which way to the full resolution works, with a picture nobody sees, and remembers it. */
+    fun tryFullRes() = trial {
+        val routes = fullRoutes()
+        if (routes.isEmpty() || routes.any { fullMemory.best(it.camera) == it.full.way }) return@trial
+        var way = startFullRes()
+        while (way != null) {
+            val from = lens to mode
+            val worked = isFull(pictureNobodySees(way.full), way.full)
+            if (worked) fullMemory.worked(way.camera, way.full.way)
+            // The app was left, or the lens changed: that says nothing about this way
+            if (worked || !wanted || from != lens to mode) break
+            fullMemory.failed(way.camera, way.full.way)
+            way = startFullRes()
+        }
+    }
+
+    /** The test in Settings: forgets what is known and tries every way of the current lens, also after one has worked. */
+    fun testFullRes() {
+        _fullResTest.value = "Testing..."
+        trial(onEnd = { if (_fullResTest.value?.startsWith("Testing") == true) _fullResTest.value = "Stopped. Try again with the viewfinder running." }) {
+            fullMemory.forget()
+            val lines = ArrayList<String>()
+            val routes = fullRoutes()
+            var found = false
+            for ((n, way) in routes.withIndex()) {
+                _fullResTest.value = "Testing way ${n + 1} of ${routes.size}..."
+                val from = lens to mode
+                val start = SystemClock.elapsedRealtime()
+                val frames = if (start(way)) pictureNobodySees(way.full) else null
+                if (!wanted || from != lens to mode) return@trial
+                val seconds = String.format(java.util.Locale.US, "%.1f s", (SystemClock.elapsedRealtime() - start) / 1000.0)
+                val size = frames?.firstOrNull()?.let(::pictureSize)
+                val works = frames != null && isFull(frames, way.full)
+                if (works && !found) fullMemory.worked(way.camera, way.full.way)
+                if (!works) fullMemory.failed(way.camera, way.full.way)
+                lines += "${if (works) "OK" else "NO"}  $way: " + when {
+                    frames == null -> "session refused"
+                    size == null -> "no picture"
+                    works -> "$seconds${if (found) "" else ", used from now on"}"
+                    else -> "only $size, $seconds"
+                }
+                found = found || works
+            }
+            if (routes.isEmpty()) lines += "This lens offers no way to its full resolution."
+            link.traits?.let { lines += HardwareReport.makersKeys(it) }
+            _fullResTest.value = lines.joinToString("\n")
+        }
+    }
+
+    private fun trial(onEnd: () -> Unit = {}, block: suspend () -> Unit) = onCamera {
+        if (trial?.isActive == true || gate.isExclusive) return@onCamera onEnd()
+        trial = scope.launch {
+            try {
+                withTimeoutOrNull(READY_LIMIT) { while (!ready()) delay(20) } ?: return@launch
+                if (gate.pending > 0 || mode == CaptureMode.LONG_EXP) return@launch
+                block()
+                Log.i(TAG, "full resolution: $fullMemory")
+            } catch (e: IOException) {
+                Log.w(TAG, "full-resolution trial ended", e)
+            } finally {
+                withContext(NonCancellable) { endFullRes() }
+                onEnd()
+            }
+        }
+    }
+
+    private suspend fun pictureNobodySees(full: FullRes) = expose(StillSpec(true, false, StillQuality.BEST, current(), 0, full), 1)
+
+    /**
+     * The ways of the current lens that may work, the best first. Only cameras that show the lens's own view, not a crop
+     * of another.
+     */
+    private fun fullRoutes(): List<FullRoute> = lens?.routes.orEmpty().filter { it.zoomAtNative == 1.0 }
+        .flatMap { r -> traits[r.camera.id]?.fullRes.orEmpty().map { FullRoute(r, it) } }
+        .filter { !fullMemory.isOut(it.camera, it.full.way) }.sortedBy { fullMemory.rank(it.camera, it.full.way) }
+
+    /** Starts the first full-resolution session this phone accepts. `null`: none, and the normal session runs. */
+    private suspend fun startFullRes(): FullRoute? {
+        while (true) {
+            val next = fullRoutes().firstOrNull() ?: break
+            val from = lens to mode
+            if (start(next)) return next
+            if (!wanted || from != lens to mode) break
+            Log.w(TAG, "full resolution through $next refused")
+            fullMemory.failed(next.camera, next.full.way)
+        }
+        endFullRes()
+        return null
+    }
+
+    private suspend fun start(way: FullRoute): Boolean {
+        fullRoute = way
         restart()
-        bringUpJob?.join()
-        if (on && link.plan?.maxResolution != true) maxResolution = false
-        return maxResolution
+        joinBringUp()
+        return link.plan?.fullRes == way.full && link.traits?.id == way.camera
+    }
+
+    private suspend fun endFullRes() {
+        if (fullRoute == null) return
+        fullRoute = null
+        restart()
+        joinBringUp()
+    }
+
+    /** Also waits for a newer start that replaced the one under way. */
+    private suspend fun joinBringUp() {
+        do {
+            val job = bringUpJob
+            job?.join()
+        } while (job !== bringUpJob)
+    }
+
+    /** Some phones accept the request and still send the normal photo. */
+    private fun isFull(frames: List<Frame>, full: FullRes): Boolean {
+        val size = frames.firstOrNull()?.let(::pictureSize) ?: return false
+        return size.width.toLong() * size.height >= full.size.width.toLong() * full.size.height * 9 / 10
+    }
+
+    private fun pictureSize(frame: Frame): Size? {
+        val jpeg = frame.jpeg ?: return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
+        return if (o.outWidth > 0) Size(o.outWidth, o.outHeight) else null
     }
 
     // --- night
@@ -1178,7 +1347,7 @@ class CameraEngine(
     // --- reports
 
     /** One screen of text for support questions. */
-    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings)
+    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString())
 
     /** Everything the cameras say about themselves, to copy. Without personal data. */
     fun cameraReport(): String = HardwareReport.cameras(manager)

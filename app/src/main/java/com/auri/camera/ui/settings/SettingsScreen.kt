@@ -81,7 +81,8 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettings, library: LibraryStore, hardwareReport: () -> String, onOpenFrames: () -> Unit, onReplayIntro: () -> Unit, onClose: () -> Unit,
     update: Release? = null, onReport: () -> Unit = {},
-    updateStatus: String? = null, onCheckNow: () -> Unit = {}
+    updateStatus: String? = null, onCheckNow: () -> Unit = {},
+    fullResTest: String? = null, onTestFullRes: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var clearing by remember { mutableStateOf(false) }
@@ -179,6 +180,15 @@ fun SettingsScreen(
                 }
                 Line(Modifier.tap(onClick = onReplayIntro)) { Text("Replay Intro & Tour", color = XPanTheme.orange, fontSize = 14.sp) }
                 Line(Modifier.tap(onClick = onReport)) { Text("Report a Problem", color = XPanTheme.orange, fontSize = 14.sp) }
+                Line(Modifier.tap(onClick = onTestFullRes)) {
+                    Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                        Text("Test Full Resolution", color = XPanTheme.orange, fontSize = 14.sp)
+                        Text("Tries every way this phone may have to its largest photos and keeps the first that works.", color = white(0.5f), fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                }
+                fullResTest?.let {
+                    SelectionContainer { Text(it, Modifier.padding(bottom = 12.dp), white(0.6f), 11.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 16.sp) }
+                }
                 Line(Modifier.tap { report = if (report == null) hardwareReport() else null }) {
                     Text("Camera & Iro Capabilities", Modifier.weight(1f), Color.White, 14.sp)
                     Icon(if (report == null) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp, null, Modifier.size(20.dp), white(0.5f))

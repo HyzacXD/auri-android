@@ -14,7 +14,7 @@ import java.util.Locale
 
 internal object HardwareReport {
     fun summary(
-        context: Context, s: CameraStatus, lenses: LensSet, route: LensRoute?, t: CameraTraits?, focus: FocusUi, settings: AppSettings
+        context: Context, s: CameraStatus, lenses: LensSet, route: LensRoute?, t: CameraTraits?, focus: FocusUi, settings: AppSettings, fullRes: String
     ): String = buildString {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
         appendLine("Auri Android: v$version")
@@ -26,7 +26,8 @@ internal object HardwareReport {
             val i = t.info
             val via = if (route != null && route.zoomAtNative != 1.0) " (through logical id)" else ""
             appendLine(String.format(Locale.US, "Sensor: id %s%s · f/%.1f · ISO %.0f–%.0f", i.id, via, i.aperture, i.limits.minIso, i.limits.maxIso))
-            appendLine("Max Photo Resolution: ${t.maxJpegSize ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
+            appendLine("Max Photo Resolution: ${t.fullRes.firstOrNull()?.size ?: t.jpegSize} (~${s.maxPhotoMP}MP)")
+            appendLine("Full resolution: $fullRes")
             appendLine("RAW DNG: ${if (i.hasRaw) "Yes" else "No"} · Manual exposure: ${if (i.hasManualSensor) "Yes" else "No"} · OIS: ${if (i.hasOis) "Yes" else "No"}")
         }
         s.problem?.let { appendLine("Problem: $it") }
@@ -34,6 +35,11 @@ internal object HardwareReport {
         appendLine("Virtual Aperture: ${ApertureEngine.shared.diagnostics}")
         append("Normal Capture Engine: ${settings.normalAlgo.value.label}")
     }
+
+    /** The maker's own settings that may have to do with the full resolution. */
+    fun makersKeys(t: CameraTraits): String = "Maker's keys of camera ${t.id}: " +
+        (t.chars.keys.map { it.name } + t.requestKeys + t.sessionKeys).distinct().filter { !it.startsWith("android.") && VENDOR.containsMatchIn(it) }
+            .joinToString(" ").ifEmpty { "none" }
 
     fun cameras(manager: CameraManager): String = buildString {
         appendLine("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Build.HARDWARE}")
@@ -50,11 +56,14 @@ internal object HardwareReport {
             val map = c[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
             for ((name, format) in FORMATS) map?.getOutputSizes(format)?.let { appendLine("  $name ${it.take(6).joinToString(" ")}") }
             map?.getOutputSizes(SurfaceTexture::class.java)?.let { appendLine("  viewfinder ${it.take(6).joinToString(" ")}") }
-            appendLine("  full resolution JPEG ${t.maxJpegSize ?: "none"}")
+            appendLine("  full resolution " + t.fullRes.joinToString(" · ") { "${it.way} ${it.size}" }.ifEmpty { "none" })
+            appendLine("  " + makersKeys(t))
             if (Build.VERSION.SDK_INT >= 29) c[CameraCharacteristics.SCALER_MANDATORY_STREAM_COMBINATIONS]?.let { appendLine("  ${it.size} guaranteed stream combinations") }
             appendLine("  request keys: " + c.availableCaptureRequestKeys.joinToString(" ") { it.name.removePrefix("android.") })
         }
     }
 
+    /** Names that hint at ways to the full resolution. */
+    private val VENDOR = Regex("remosaic|qcfa|quad|pixel|resolution|streamConfig", RegexOption.IGNORE_CASE)
     private val FORMATS = listOf("JPEG" to ImageFormat.JPEG, "RAW16" to ImageFormat.RAW_SENSOR, "RAW10" to ImageFormat.RAW10, "YUV" to ImageFormat.YUV_420_888)
 }

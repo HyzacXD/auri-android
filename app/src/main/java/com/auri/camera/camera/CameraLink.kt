@@ -59,7 +59,7 @@ class CameraBusyException(message: String) : IOException(message)
 class PhotoRefusedException(message: String) : IOException(message)
 
 /** Which pictures a session can deliver. */
-data class StreamPlan(val preview: Size, val jpeg: Size?, val raw: Size?, val maxResolution: Boolean = false)
+data class StreamPlan(val preview: Size, val jpeg: Size?, val raw: Size?, val fullRes: FullRes? = null)
 
 /**
  * One open camera and its session. All calls come from the camera thread; failures of the device arrive at [onLost].
@@ -124,11 +124,11 @@ class CameraLink(
         val outputs = arrayListOf(OutputConfiguration(surface))
         try {
             plan.jpeg?.let { size ->
-                val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, if (plan.maxResolution) 2 else 4)
+                val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, if (plan.fullRes != null) 2 else 4)
                 jpegReader = reader
                 reader.setOnImageAvailableListener({ r -> take(r) { image -> matcher.jpeg(image.timestamp, image.planes[0].buffer.bytes()) } }, imageHandler)
                 outputs += OutputConfiguration(reader.surface).also {
-                    if (plan.maxResolution && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+                    if (plan.fullRes?.way == FullRes.Way.ANDROID && Build.VERSION.SDK_INT >= 31) it.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
                 }
             }
             plan.raw?.let { size ->
@@ -138,7 +138,7 @@ class CameraLink(
                 outputs += OutputConfiguration(reader.surface)
             }
             val ready = CompletableDeferred<CameraCaptureSession>()
-            d.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, object : CameraCaptureSession.StateCallback() {
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     if (!ready.complete(s)) s.close()
                 }
@@ -146,7 +146,13 @@ class CameraLink(
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     ready.completeExceptionally(IOException("Camera ${d.id} refused $plan"))
                 }
-            }))
+            })
+            traits?.let { t ->
+                plan.fullRes?.takeIf { it.isSessionSetting(t) }?.let { full ->
+                    config.sessionParameters = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).also { full.apply(it, t) }.build()
+                }
+            }
+            d.createCaptureSession(config)
             session = limited(CONFIGURE_TIMEOUT, "Camera ${d.id} did not start") { ready.await() }
             this.plan = plan
         } catch (e: Exception) {

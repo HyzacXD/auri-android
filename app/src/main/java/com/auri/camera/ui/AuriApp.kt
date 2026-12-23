@@ -1,6 +1,10 @@
 package com.auri.camera.ui
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -12,7 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -58,9 +64,24 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
     }
     // The Lab needs the memory and the GPU more than a viewfinder nobody sees
     val cameraWanted = introDone && page != Page.LAB
-    LifecycleStartEffect(cameraWanted) {
-        if (cameraWanted) vm.startCamera()
-        onStopOrDispose { if (cameraWanted) vm.stopCamera(leaving = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    // The question comes before the intro, so that the camera can use its time
+    var permissionSettled by remember {
+        mutableStateOf(introDone || context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permissionSettled = true }
+    LaunchedEffect(Unit) {
+        if (permissionSettled) return@LaunchedEffect
+        vm.askedForCamera = true
+        permission.launch(Manifest.permission.CAMERA)
+    }
+    val introPlays = !introDone && permissionSettled
+    LifecycleStartEffect(cameraWanted, introPlays) {
+        if (cameraWanted) vm.startCamera() else if (introPlays) vm.useIntroTime()
+        onStopOrDispose {
+            val leaving = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            // From the intro to the viewfinder the camera simply goes on
+            if (cameraWanted || introPlays && leaving) vm.stopCamera(leaving)
+        }
     }
 
     val fullScreen = !introDone || page == null
@@ -85,11 +106,12 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
         { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) }, label = "page"
     ) { shown ->
         when (shown) {
-            null -> IntroScreen(vm.sounds, vm::introSeen)
+            null -> if (permissionSettled) IntroScreen(vm.sounds, vm::introSeen)
             "CAMERA" -> CameraScreen(vm)
             Page.SETTINGS.name -> SettingsScreen(
                 vm.settings, vm.library, vm.engine::hardwareReport, { vm.open(Page.FRAMES) },
-                vm::replayIntro, vm::closePage, vm.update, vm::reportProblem, vm.updateStatus, vm::checkNow
+                vm::replayIntro, vm::closePage, vm.update, vm::reportProblem, vm.updateStatus, vm::checkNow,
+                vm.engine.fullResTest.collectAsStateWithLifecycle().value, vm.engine::testFullRes
             )
             Page.FRAMES.name -> {
                 val last by vm.engine.lastPhoto.collectAsStateWithLifecycle()

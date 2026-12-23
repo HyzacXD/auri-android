@@ -21,7 +21,8 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     private fun modes(key: CameraCharacteristics.Key<IntArray>): Set<Int> = chars[key]?.toSet().orEmpty()
 
     val capabilities = modes(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-    private val requestKeys: Set<String> = chars.availableCaptureRequestKeys.mapTo(HashSet()) { it.name }
+    val requestKeys: Set<String> = chars.availableCaptureRequestKeys.mapTo(HashSet()) { it.name }
+    val sessionKeys: Set<String> = chars.availableSessionKeys.orEmpty().mapTo(HashSet()) { it.name }
     fun supports(key: android.hardware.camera2.CaptureRequest.Key<*>) = key.name in requestKeys
 
     private val map = chars[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]
@@ -41,14 +42,8 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     /** Full-resolution JPEG of the normal sensor mode, about 12 megapixels. */
     val jpegSize: Size? = pick(map?.getOutputSizes(ImageFormat.JPEG), 17_000_000)
 
-    /** The JPEG of the full-resolution sensor mode, where another app may use it. */
-    val maxJpegSize: Size? =
-        if (Build.VERSION.SDK_INT >= 31 && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR in capabilities) {
-            chars[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION]?.let { m ->
-                val sizes = listOfNotNull(m.getOutputSizes(ImageFormat.JPEG), m.getHighResolutionOutputSizes(ImageFormat.JPEG)).flatMap { it.asList() }
-                pick(sizes.toTypedArray(), 70_000_000)?.takeIf { it.width.toLong() * it.height >= 40_000_000 }
-            }
-        } else null
+    /** Ways to a photo with all pixels of the sensor, the best first. */
+    val fullRes: List<FullRes> = FullRes.of(chars, requestKeys, capabilities.toSet(), aspect)
 
     /** The largest viewfinder stream of the sensor's shape whose long side is at most [longSide]. */
     fun previewSize(longSide: Int): Size =

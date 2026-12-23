@@ -114,8 +114,9 @@ class CameraScreenInstrumentedTest {
         settings.setUpdateNoticeSeen(false)
         settings.setHasCompletedTour(false)
         launch(introDone = false)
-        assertFalse("the camera waits for the intro", vm.engine.status.value.isRunning)
         waitFor { hand.sees("Turn the ring") }
+        // It uses the time to find out how this phone takes its largest photos
+        waitFor(20_000) { vm.engine.status.value.isRunning }
         shot("intro_1_ring", 2_000)
         val screen = hand.bounds("Lens ring")
         val r = screen.width() * 0.38f

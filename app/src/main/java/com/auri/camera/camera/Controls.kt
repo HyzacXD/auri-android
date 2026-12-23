@@ -138,7 +138,7 @@ class StillSpec(
     val controls: Controls,
     /** Clockwise degrees that turn the sensor picture upright. */
     val rotation: Int,
-    val maxResolution: Boolean = false,
+    val fullRes: FullRes? = null,
     /** Only what the photo cannot do without: the second try after the camera refused the first. */
     val plain: Boolean = false
 ) {
@@ -152,7 +152,7 @@ class StillSpec(
         if (raw && CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON in t.shadingMapModes) {
             b[CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE] = CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
         }
-        if (maxResolution && Build.VERSION.SDK_INT >= 31) b[CaptureRequest.SENSOR_PIXEL_MODE] = CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+        fullRes?.apply(b, t)
     }
 
     private fun applyProcessing(b: CaptureRequest.Builder, t: CameraTraits, merge: Boolean, best: Boolean) {

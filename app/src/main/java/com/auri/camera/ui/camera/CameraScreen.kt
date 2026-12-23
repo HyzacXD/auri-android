@@ -138,7 +138,7 @@ private fun rememberCameraPermission(vm: CameraViewModel): () -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) vm.engine.start() }
     val granted = context.checkSelfPermission(Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
     LaunchedEffect(Unit) {
-        if (!granted && !asked) {
+        if (!granted && !asked && !vm.askedForCamera) {
             asked = true
             launcher.launch(Manifest.permission.CAMERA)
         }

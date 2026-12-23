@@ -1,8 +1,8 @@
 package com.auri.camera.ui.camera
 
-import kotlinx.coroutines.Dispatchers
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -12,24 +12,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.withContext
-import android.os.SystemClock
-import com.auri.camera.engine.UltraHdr
-import com.auri.camera.CrashReport
 import com.auri.camera.AuriApplication
+import com.auri.camera.CrashReport
 import com.auri.camera.aperture.ApertureEngine
 import com.auri.camera.aperture.ApertureParams
 import com.auri.camera.camera.CaptureUi
 import com.auri.camera.camera.LastPhoto
 import com.auri.camera.catalog.LutCatalog
-import com.auri.camera.library.LibraryStore
+import com.auri.camera.engine.UltraHdr
 import com.auri.camera.gpu.ModeIntro
+import com.auri.camera.library.LibraryStore
 import com.auri.camera.ml.npu.Npu
 import com.auri.camera.ml.npu.NpuTrialService
-import com.auri.camera.update.Release
-import com.auri.camera.update.UpdateAnswer
-import com.auri.camera.update.Updates
-import com.auri.camera.update.openRelease
 import com.auri.camera.model.AppSettings
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
@@ -43,16 +37,21 @@ import com.auri.camera.model.PaletteSelection
 import com.auri.camera.model.RenderParams
 import com.auri.camera.ui.lab.LabEditor
 import com.auri.camera.ui.lab.LabSource
+import com.auri.camera.update.Release
+import com.auri.camera.update.UpdateAnswer
+import com.auri.camera.update.Updates
+import com.auri.camera.update.openRelease
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
-import java.util.UUID
+import kotlinx.coroutines.withContext
 
 /** State and choreography of the camera screen (`GCamCameraView`). Main thread. */
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
@@ -173,6 +172,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startCamera() {
         tryNpuLater()
+        val findFullRes = engine.wantsFullResTrial
         val now = SystemClock.elapsedRealtime()
         if (!isLocked && updateSearch?.isActive != true && lookedForUpdateAt.let { it == null || now - it > 3_600_000 }) {
             lookedForUpdateAt = now
@@ -192,6 +192,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             sync()
         }
         engine.start()
+        // Once for each phone; after that the camera is told right away
+        if (findFullRes) engine.tryFullRes()
     }
 
     private fun tryNpuLater() {
@@ -329,6 +331,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         beforeTour = null
         if (engine.focusUi.value.isLocked) unlock()
         s.setHasCompletedTour(true)
+    }
+
+    /** The camera permission was asked for before the intro; the camera screen need not ask at once again. */
+    var askedForCamera = false
+
+    /** While the intro plays, the camera finds out how it takes its largest photos. */
+    fun useIntroTime() {
+        if (auri.checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        if (!engine.wantsFullResTrial) return
+        engine.start()
+        engine.tryFullRes()
     }
 
     /** The intro has ended: the first picture comes into focus. */
