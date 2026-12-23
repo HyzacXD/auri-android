@@ -69,6 +69,8 @@ data class Controls(
         return Rect(left, top, left + w, top + h)
     }
 
+    private fun lightsTorch(t: CameraTraits) = torch || flash && usesTorch(PhoneQuirks.current, t.aeModes)
+
     private fun applyExposure(b: CaptureRequest.Builder, t: CameraTraits) {
         val x = exposure?.takeIf { t.info.hasManualSensor }
         if (x != null) {
@@ -78,13 +80,13 @@ data class Controls(
             b[CaptureRequest.SENSOR_SENSITIVITY] = x.iso.roundToInt()
             b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, 33_333_333L)
         } else {
-            val fires = flash && CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH in t.aeModes
+            val fires = flash && !lightsTorch(t) && CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH in t.aeModes
             b[CaptureRequest.CONTROL_AE_MODE] = if (fires) CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH else CameraMetadata.CONTROL_AE_MODE_ON
-            b[CaptureRequest.CONTROL_AE_LOCK] = aeLock && !fires
+            b[CaptureRequest.CONTROL_AE_LOCK] = aeLock && !flash
             if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = t.evRange.clamp((ev / t.evStep).roundToInt())
             t.fpsRange?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
         }
-        if (t.hasFlash) b[CaptureRequest.FLASH_MODE] = if (torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
+        if (t.hasFlash) b[CaptureRequest.FLASH_MODE] = if (lightsTorch(t)) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
         if (t.aeRegions) regions(t)?.let { b[CaptureRequest.CONTROL_AE_REGIONS] = it }
     }
 
@@ -113,6 +115,10 @@ data class Controls(
     }
 
     companion object {
+        /** Whether the torch has to stand in for the flash. */
+        internal fun usesTorch(quirks: PhoneQuirks, aeModes: Collection<Int>) =
+            quirks.torchAsFlash || CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH !in aeModes
+
         /** In the order of `ManualCamParams.wbPresets`; Camera2 has no colour temperature, but these five presets. */
         private val AWB = intArrayOf(
             CameraMetadata.CONTROL_AWB_MODE_AUTO, CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT, CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,

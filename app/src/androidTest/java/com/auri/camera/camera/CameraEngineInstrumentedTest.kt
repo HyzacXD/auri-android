@@ -231,6 +231,24 @@ class CameraEngineInstrumentedTest {
         }
     }
 
+    /** With the flash itself, and with the torch in its place as on Samsung phones. */
+    @Test
+    fun photosWithFlash() {
+        val own = PhoneQuirks.current
+        try {
+            engine.cycleFlash()
+            await("flash on", 5_000, engine.status) { it.flash == FlashMode.ON }
+            println("flash here: ${engine.status.value.hasFlash}")
+            for (quirks in listOf(own, PhoneQuirks.of("samsung", "samsung"))) {
+                PhoneQuirks.current = quirks
+                shoot(CaptureMode.NORMAL)
+            }
+            assertTrue(toasts.toString(), toasts.isEmpty())
+        } finally {
+            PhoneQuirks.current = own
+        }
+    }
+
     @Test
     fun rawPhotosMatchTheViewfinder() {
         settings.setNormalAlgo(NormalAlgo.RAW_HDR)

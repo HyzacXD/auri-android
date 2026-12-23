@@ -17,16 +17,18 @@ data class PhoneQuirks(
     /** A session may start and never deliver a picture. */
     val mayStayBlack: Boolean = false,
     /** The last camera needs a while to close before the next one opens. */
-    val busyRetries: Int = 2
+    val busyRetries: Int = 2,
+    /** The flash ignores a photo's request while the torch works, so the torch lights the photo. Seen on a Galaxy S23 FE. */
+    val torchAsFlash: Boolean = false
 ) {
     companion object {
-        private val SAMSUNG = PhoneQuirks(hiddenCameras = false, firstReservedId = 20, ownProcessing = true, maxJpegQuality = 96, mayStayBlack = true)
+        private val SAMSUNG = PhoneQuirks(hiddenCameras = false, firstReservedId = 20, ownProcessing = true, maxJpegQuality = 96, mayStayBlack = true, torchAsFlash = true)
 
         fun of(manufacturer: String, brand: String): PhoneQuirks {
             val names = setOf(manufacturer.lowercase(), brand.lowercase())
             return when {
                 "samsung" in names -> SAMSUNG
-                names.any { it in setOf("oppo", "oneplus", "realme", "oplus") } -> SAMSUNG.copy(busyRetries = 4)
+                names.any { it in setOf("oppo", "oneplus", "realme", "oplus") } -> SAMSUNG.copy(busyRetries = 4, torchAsFlash = false)
                 else -> PhoneQuirks()
             }
         }

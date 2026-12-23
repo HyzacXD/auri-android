@@ -226,7 +226,7 @@ class CameraRulesTest {
         val samsung = PhoneQuirks.of("samsung", "samsung")
         assertFalse(samsung.hiddenCameras)
         assertTrue(samsung.ownProcessing && samsung.mayStayBlack && samsung.maxJpegQuality < 98)
-        for (b in listOf("OPPO", "OnePlus", "realme")) assertEquals(samsung.copy(busyRetries = 4), PhoneQuirks.of(b, b))
+        for (b in listOf("OPPO", "OnePlus", "realme")) assertEquals(samsung.copy(busyRetries = 4, torchAsFlash = false), PhoneQuirks.of(b, b))
         assertEquals("a brand of OPPO", 4, PhoneQuirks.of("OPPO", "OnePlus").busyRetries)
     }
 
@@ -255,5 +255,13 @@ class CameraRulesTest {
         assertTrue(main.rawMatchesView(1.0))
         assertFalse(main.rawMatchesView(2.0))
         assertTrue("23 and 24 mm are the same lens", LensRoute(cameras[0], 24 / 23.0).rawMatchesView(1.0))
+    }
+
+    @Test
+    fun theTorchStandsInForAFlashThatDoesNotFire() {
+        val always = android.hardware.camera2.CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+        assertTrue(Controls.usesTorch(PhoneQuirks.of("samsung", "samsung"), listOf(1, always)))
+        assertFalse(Controls.usesTorch(PhoneQuirks.of("vivo", "vivo"), listOf(1, always)))
+        assertTrue("a phone without that way of metering", Controls.usesTorch(PhoneQuirks(), listOf(1)))
     }
 }

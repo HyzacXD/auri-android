@@ -813,6 +813,8 @@ class CameraEngine(
     /** Lets the camera measure with a short pre-flash. */
     private suspend fun meterFlash() {
         setSpecial { it.copy(flash = true, aeLock = false) }
+        // The torch has to be bright before the camera measures
+        if (Controls.usesTorch(PhoneQuirks.current, link.traits?.aeModes.orEmpty())) delay(TORCH_WARM_UP)
         val frame = link.once(current()) {
             it[CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER] = CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START
         }
@@ -1372,6 +1374,7 @@ class CameraEngine(
         const val FIRST_PICTURE = 2_500L
         const val SHOT_LIMIT = 6_000L
         const val FLASH_LIMIT = 1_500L
+        const val TORCH_WARM_UP = 400L
         val LOCKED_AF = setOf(CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED, CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)
         val METERED_AE = setOf(CaptureResult.CONTROL_AE_STATE_CONVERGED, CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED, CaptureResult.CONTROL_AE_STATE_LOCKED)
     }
