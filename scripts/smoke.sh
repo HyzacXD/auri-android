@@ -13,15 +13,18 @@ a shell pm grant $app android.permission.CAMERA; a logcat -c
 read -r w h < <(a shell wm size | tail -1 | grep -oE '[0-9]+x[0-9]+' | tr x ' ')
 tap() { a shell input tap $((w * $1 / 1000)) $((h * $2 / 1000)); }   # in thousandths of the screen
 shot() { a exec-out screencap -p > "${out}/$1.png"; }
+# Waits until that many photos are saved: emulators need up to a minute for one
+saved() { a shell content query --uri content://media/external/images/media --projection owner_package_name | grep -c $app; }
+wait_for() { for _ in $(seq 90); do [ "$(saved)" -ge "$1" ] && break; sleep 1; done; }
 mode() { a shell am start -a "com.auri.camera.action.$1" -n $app/com.auri.camera.MainActivity >/dev/null; sleep 3; tap 500 859; sleep "$2"; shot "$1"; }
 a shell am start -W -n $app/com.auri.camera.MainActivity | grep -E 'Status|TotalTime'
-sleep 5; shot intro; tap 900 83; sleep 7; shot tour; tap 870 617; sleep 2; shot camera
-tap 500 859; sleep 8; mode HQ 15; mode NIGHT 25
+sleep 5; shot intro; tap 900 37; sleep 7; shot tour; tap 870 617; sleep 2; shot camera
+tap 500 859; wait_for 1; mode HQ 2; wait_for 2; mode NIGHT 2; wait_for 3
 tap 200 859; sleep 6; shot lab
-photos=$(a shell content query --uri content://media/external/images/media --projection owner_package_name | grep -c $app)
+photos=$(saved)
 crashes=$(a logcat -d -b crash | grep -c $app)
 errors=$(a logcat -d | grep -cE 'NoSuchMethod|ClassNotFound|NoClassDef|UnsatisfiedLink')
 running=$(a shell pidof $app)
 echo "photos: $photos, crashes: $crashes, missing classes: $errors, running: ${running:-no}, screenshots: $out"
 a uninstall $app >/dev/null
-[ "$photos" -ge 2 ] && [ "$crashes" = 0 ] && [ -n "$running" ]
+[ "$photos" -ge 3 ] && [ "$crashes" = 0 ] && [ -n "$running" ]
