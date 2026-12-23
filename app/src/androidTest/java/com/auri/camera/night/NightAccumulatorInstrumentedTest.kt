@@ -94,11 +94,11 @@ class NightAccumulatorInstrumentedTest {
 
     /** Photo of [shots] and the green channel as 0..255. */
     private fun photo(
-        shots: List<Shot>, tripod: Boolean = false, neural: Float = 0f, highlight: Shot? = null, check: (NightAccumulator) -> Unit = {}
+        shots: List<Shot>, tripod: Boolean = false, neural: Float = 0f, highlight: Shot? = null, gain: Float = 1f, check: (NightAccumulator) -> Unit = {}
     ): IntArray = GpuContext.stills.run {
         val acc = NightAccumulator(context, w, h, 1600f)
         for (s in shots) shoot(s).use { acc.addFrame(this, it, tripod) }
-        highlight?.let { s -> shoot(s).use { acc.mergeHighlightAnchor(this, it, tripod) } }
+        highlight?.let { s -> shoot(s).use { acc.mergeHighlightAnchor(this, it, tripod, gain) } }
         val out = acc.finish(this, neural)!!
         check(acc)
         val b = out.toBitmap()
@@ -347,6 +347,24 @@ class NightAccumulatorInstrumentedTest {
         assertTrue("${spread(plain)} -> ${spread(out)}", spread(out) > spread(plain) + 10)
         // Everything else stays
         assertTrue(rms(plain, out, 24, 260, w - 24, h - 24) < 0.5)
+    }
+
+    @Test
+    fun linearHighlightFrameIsMatchedToTheStack() {
+        // Two lamps: a filament of 4 in a globe of 1.6. The stack burns out at 1
+        fun light(x: Int, y: Int, v: Float) = if (v <= 1f) v else if (listOf(200 to 120, 470 to 200).any { (a, b) -> abs(x - a) < 4 && abs(y - b) < 4 }) 4f else 1.6f
+        val shots = List(3) { Shot(dx = it * 1.5f, seed = it + 1L) { x, y, v -> light(x + (it * 1.5f).toInt(), y, v).coerceAtMost(1f) } }
+        val short = Shot(dx = 3f, seed = 9, gain = 0.25f) { x, y, v -> light(x + 3, y, v) }
+        // A trace of AI denoise, as the classic denoiser smooths what lies inside lamps
+        val plain = photo(shots, neural = 0.011f)
+        val out = photo(shots, neural = 0.011f, highlight = short, gain = 4f)
+        fun at(p: IntArray, x: Int, y: Int) = (-1..1).flatMap { j -> (-1..1).map { i -> p[(y + j) * w + x + i] } }.average()
+        for ((x, y) in listOf(200 to 120, 470 to 200)) {
+            Log.i("AuriNight", "[TEST] lamp at $x: plain ${at(plain, x, y)} ${at(plain, x + 7, y)}, with short frame ${at(out, x, y)} ${at(out, x + 7, y)}")
+            assertTrue("filament and globe differ", at(out, x, y) > at(out, x + 7, y) + 4)
+            assertTrue("no grey lamp", at(out, x + 7, y) > 215)
+        }
+        assertTrue("the street stays", rms(plain, out, 24, 260, w - 24, h - 24) < 0.5)
     }
 
     @Test

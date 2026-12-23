@@ -9,6 +9,7 @@ import com.auri.camera.multiframe.AlignFrame
 import com.auri.camera.multiframe.FrameAligner
 import com.auri.camera.multiframe.MappedImage
 import com.auri.camera.multiframe.SRMatrix
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -176,12 +177,20 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
         true
     }
 
-    /** Blends a shorter sRGB exposure into areas brighter than 0.72, so that lamps and signs keep their detail. */
-    fun mergeHighlightAnchor(gpu: Gpu, highlight: GpuImage, isTripod: Boolean) {
+    /**
+     * Takes areas brighter than 0.72 from a shorter exposure, so that lamps and signs keep their detail. [gain]: how many
+     * times more light the stack got; used if both are linear ([NightLights]). A finished picture of unknown brightness is
+     * blended in as on iOS.
+     */
+    fun mergeHighlightAnchor(gpu: Gpu, highlight: GpuImage, isTripod: Boolean, gain: Float = 1f) {
         val first = anchor ?: return
+        val lights = if (first.image.linear && highlight.linear && gain > 1.05f) NightLights(gain) else null
         if (highlight.width <= 64 || highlight.height <= 64) return
         sameSize(gpu, highlight, first).use { moving ->
-            val toMoving = if (isTripod) SRMatrix.IDENTITY else {
+            val toMoving = if (isTripod) SRMatrix.IDENTITY else if (lights != null) {
+                // Too noisy for a strict check, and not needed: [NightLights] only fills in what is bright in both
+                FrameAligner.guess(gpu, first, AlignFrame(moving, log2(gain) + anchorEv), maxCornerShiftFraction = 0.085)
+            } else {
                 // The anchor is compared in its brightened form, so the same brightening is added here
                 val ev = (FrameAligner.exposureMatchEv(gpu, first.image, moving) + anchorEv).coerceIn(-2.5f, 4f)
                 val rollOff = first.image.linear || anchorEv > 0.5f || ev > 0.5f
@@ -200,6 +209,13 @@ class NightAccumulator(private val context: Context, width: Int, height: Int, is
                         if (px[i * 4 + 3] < 0.96f) continue
                         val d = y0 * width + i
                         val w = weight.floats[d]
+                        if (lights != null) {
+                            val rgb = lights.mix(red.floats[d] / w, green.floats[d] / w, blue.floats[d] / w, px[i * 4], px[i * 4 + 1], px[i * 4 + 2]) ?: continue
+                            red.floats.put(d, rgb[0] * w)
+                            green.floats.put(d, rgb[1] * w)
+                            blue.floats.put(d, rgb[2] * w)
+                            continue
+                        }
                         val light = (0.2126f * red.floats[d] + 0.7152f * green.floats[d] + 0.0722f * blue.floats[d]) / max(w, 1e-5f)
                         if (light <= 0.72f) continue
                         val extra = w * min(0.70f, (light - 0.72f) / 0.28f) * 1.25f

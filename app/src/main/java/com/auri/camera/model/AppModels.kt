@@ -169,6 +169,9 @@ enum class CaptureMode(
 
     val id: String get() = rawValue
 
+    /** Whether the flash fires; the torch works everywhere. */
+    val usesFlash: Boolean get() = this == NORMAL || this == FAST || this == DOUBLE_EXP
+
     companion object {
         fun fromRawValue(raw: String?): CaptureMode? = entries.find { it.rawValue == raw }
     }

@@ -122,6 +122,12 @@ class CameraRulesTest {
         assertFalse(MotionMath.level(0.0, -1.0, 0.0, 0.05, PORTRAIT).isTripodSteady)
     }
 
+    @Test
+    fun flashFiresOnlyInModesOfOnePicture() = assertEquals(
+        listOf(com.auri.camera.model.CaptureMode.NORMAL, com.auri.camera.model.CaptureMode.FAST, com.auri.camera.model.CaptureMode.DOUBLE_EXP),
+        com.auri.camera.model.CaptureMode.entries.filter { it.usesFlash }
+    )
+
     private val limits = SensorLimits(72f, 19200f, 1e-4, 32.0)
 
     @Test

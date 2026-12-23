@@ -473,6 +473,7 @@ class CameraEngine(
         val next = FlashMode.entries[(_status.value.flash.ordinal + 1) % 3]
         _status.update { it.copy(flash = next) }
         updateBase { it.copy(torch = next == FlashMode.TORCH) }
+        noteFlash(mode)
     }
 
     private fun onResult(r: TotalCaptureResult) {
@@ -663,6 +664,11 @@ class CameraEngine(
         }
     }
 
+    /** Says so where the flash would be ignored: these modes merge many frames, and one lit frame fits none of the others. */
+    private fun noteFlash(m: CaptureMode) {
+        if (_status.value.flash == FlashMode.ON && !m.usesFlash) toast("Flash works in Photo mode")
+    }
+
     private fun ready() = link.isRunning && bringUpJob?.isActive != true
 
     private fun capture(m: CaptureMode) {
@@ -678,6 +684,7 @@ class CameraEngine(
             return
         }
         if (!gate.tryExclusive()) return
+        noteFlash(m)
         specialJob = scope.launch {
             try {
                 when (m) {
@@ -736,8 +743,11 @@ class CameraEngine(
             algo != NormalAlgo.RAW_HDR || isBurst -> 1
             else -> LeicaLowLightPolicy.rawBurstFrameCount(metered.iso, metered.sec, flash)
         }
-        val rawCount = if (wantedFrames > 1) gate.framesThatFit(wantedFrames, rawBytes()) else wantedFrames
-        val size = jpegBytes() + rawCount * rawBytes()
+        // Whether highlights burn out is only known later, so there has to be room for the darker frames
+        val mayDarken = rawOk && algo == NormalAlgo.RAW_HDR && !isBurst && !flash && base.exposure == null && link.traits?.info?.hasManualSensor == true
+        val most = if (mayDarken) max(wantedFrames, RawCapturePolicy.HIGHLIGHT_FRAMES) else wantedFrames
+        val room = if (most > 1) gate.framesThatFit(most, rawBytes()) else most
+        val size = jpegBytes() + room * rawBytes()
         if (!gate.hasRoom(wantsRaw, size)) {
             toast("Processing queue full (${CaptureGate.depth(wantsRaw)}) — draining…")
             return false
@@ -760,11 +770,13 @@ class CameraEngine(
         scope.launch {
             try {
                 val quality = if (fast || isBurst || needsRaw && rawOk) StillQuality.FAST else StillQuality.BEST
+                val burnt = if (mayDarken) live.clippedShare() else 0f
+                val rawCount = min(room, RawCapturePolicy.hdrFrames(wantedFrames, burnt))
                 val specs = ArrayList<StillSpec>()
                 if (rawCount > 1) {
-                    val dark = if (base.exposure == null && s.traits.info.hasManualSensor) {
+                    val dark = if (mayDarken) {
                         val plan = RawCapturePolicy.planHdrBurst(
-                            (metered.sec * 1e9).toLong(), metered.iso.roundToInt(), live.clippedShare(), (limits.minSec * 1e9).toLong(), desiredFrames = rawCount
+                            (metered.sec * 1e9).toLong(), metered.iso.roundToInt(), burnt, (limits.minSec * 1e9).toLong(), desiredFrames = rawCount
                         )
                         Exposure(plan.exposureTimeNs / 1e9, min(plan.iso.toFloat(), limits.maxIso))
                     } else null
@@ -788,7 +800,7 @@ class CameraEngine(
                 // A single frame is what the sensor metered, so nothing is missing
                 val product = if (rawCount > 1) metered.product else 0.0
                 val zoomed = !rawOk && link.plan?.raw != null
-                enqueue(SingleJob(s, size, raws, jpeg, algo, product, saveRaw, settings.keepOriginal.value, zoomed), token.takeIf { develops }, pressed)
+                enqueue(SingleJob(s, jpegBytes() + rawCount * rawBytes(), raws, jpeg, algo, product, saveRaw, settings.keepOriginal.value, zoomed), token.takeIf { develops }, pressed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1099,8 +1111,7 @@ class CameraEngine(
         val tripod = level.value.isTripodSteady
         val s = shot(CaptureMode.NIGHT)
         val camera = s.traits.info
-        val flash = _status.value.flash == FlashMode.ON
-        val raw = rawUsable() && !flash
+        val raw = rawUsable()
         feedback.shutter(isCurtain = true, isX2D = !s.params.body.isXPan)
         val kind = if (raw) "16-bit Bayer RAW" else "OIS"
         _capture.update {
@@ -1126,7 +1137,8 @@ class CameraEngine(
                 ExposurePlans.night(exposure, camera.limits, tripod, _zoom.value.zoom, _telemetry.value.sceneTier, camera.hasOis)
             } else null
             val frameSize = if (raw) rawBytes() else jpegBytes()
-            val target = gate.framesThatFit(ExposurePlans.nightFrames(slow != null, seconds, tripod), frameSize)
+            // One more for the short frame
+            val target = max(1, gate.framesThatFit(ExposurePlans.nightFrames(slow != null, seconds, tripod) + 1, frameSize) - 1)
             val controls = base.copy(exposure = slow ?: base.exposure, aeLock = true, awbLock = true)
             val spec = StillSpec(!raw, raw, StillQuality.MERGE, controls, s.rotation)
             val timeout = SHOT_LIMIT + ((slow?.sec ?: 0.2) * IN_FLIGHT * 1000).toLong()
@@ -1154,9 +1166,10 @@ class CameraEngine(
             var highlight: Frame? = null
             if (!run.stop && slow != null) {
                 val short = ExposurePlans.nightHighlight(slow, camera.limits, _zoom.value.zoom)
-                highlight = tryAwait(link.shoot(listOf(StillSpec(true, false, StillQuality.MERGE, controls.copy(exposure = short), s.rotation)))[0], timeout)
+                // Like the others, because the maker's finished picture has other colours and an unknown brightness
+                highlight = tryAwait(link.shoot(listOf(StillSpec(!raw, raw, StillQuality.MERGE, controls.copy(exposure = short), s.rotation)))[0], timeout)
             }
-            enqueue(NightJob(s, taken.size * frameSize, taken, highlight, tripod), seen = seen)
+            enqueue(NightJob(s, (taken.size + if (highlight != null) 1 else 0) * frameSize, taken, highlight, tripod), seen = seen)
         } finally {
             clock.cancel()
             withContext(NonCancellable) { if (held) releaseFocus() }

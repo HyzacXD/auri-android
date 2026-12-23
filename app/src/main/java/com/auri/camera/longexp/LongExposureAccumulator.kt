@@ -50,14 +50,16 @@ class LongExposureAccumulator(
     private var shift = SRMatrix.IDENTITY
     private var lastRegistration = -1
 
+    private val fit = FrameFit()
+
     var frameCount = 0
         private set
 
-    /** Adds an sRGB [frame], which stays the caller's. */
-    fun addFrame(gpu: Gpu, frame: GpuImage, isTripod: Boolean) {
-        if (frameCount >= MAX_FRAMES || frame.width <= 16 || frame.height <= 16) return
+    /** Adds an sRGB [frame], which stays the caller's. `false` when it was left out because it could not be lined up. */
+    fun addFrame(gpu: Gpu, frame: GpuImage, isTripod: Boolean): Boolean {
+        if (frameCount >= MAX_FRAMES || frame.width <= 16 || frame.height <= 16) return false
         if (strips.isEmpty()) strips = allocate(gpu)
-        val map = if (isTripod) SRMatrix.IDENTITY else align(gpu, frame)
+        val map = if (isTripod) SRMatrix.IDENTITY else align(gpu, frame) ?: return false
         val toFrame = map * FrameAligner.fit(frame.width, frame.height, width, height)
         for (s in strips) {
             gpu.dispatch(if (isCrowd) "le_crowd.comp" else "le_add.comp", emptyList(), listOf(frame) + s.bindings, groups(width), groups(s.rows)) {
@@ -84,6 +86,7 @@ class LongExposureAccumulator(
             }
         }
         frameCount++
+        return true
     }
 
     private fun allocate(gpu: Gpu): List<Strip> {
@@ -106,8 +109,11 @@ class LongExposureAccumulator(
         }
     }
 
-    /** Place in [frame] of each pixel of the first frame. A failed alignment leaves the frame where it is, as on iOS. */
-    private fun align(gpu: Gpu, frame: GpuImage): SRMatrix {
+    /**
+     * Place in [frame] of each pixel of the first frame. Where none can be found the last good one is tried, and `null`
+     * means that the frame does not fit; iOS adds it unmoved, which doubles every edge.
+     */
+    private fun align(gpu: Gpu, frame: GpuImage): SRMatrix? {
         val factor = max(1, ceil(max(frame.width, frame.height) / ALIGN_EDGE).toInt())
         val small = CiOps.reduceBlocks(gpu, frame, factor, pad = 0)
         val first = referenceFrame
@@ -117,26 +123,23 @@ class LongExposureAccumulator(
             return SRMatrix.IDENTITY
         }
         small.use {
-            if (small.width != first.width || small.height != first.height) return SRMatrix.IDENTITY
+            if (small.width != first.width || small.height != first.height) return null
             val moving = AlignFrame(small, rollOff = false)
             val sinceLast = if (lastRegistration < 0) Int.MAX_VALUE else frameCount - lastRegistration
             fun error(map: SRMatrix) = FrameAligner.residual(gpu, first, moving, map, evalEdge = 160)
-            val map = if (mode.requiresHomography) {
+            val found = if (mode.requiresHomography) {
                 if (sinceLast < 3 && error(SRMatrix.IDENTITY) < 3.5f) SRMatrix.IDENTITY
-                else {
-                    lastRegistration = frameCount
-                    FrameAligner.solve(
-                        gpu, first, moving, maxCornerShiftFraction = 0.05, maxAcceptedMad = 18f, refineSubPixel = false
-                    )?.anchorToMoving ?: SRMatrix.IDENTITY
-                }
+                else FrameAligner.solve(
+                    gpu, first, moving, maxCornerShiftFraction = 0.05, maxAcceptedMad = 18f, refineSubPixel = false
+                )?.anchorToMoving?.also { lastRegistration = frameCount }
             } else {
                 // Keep the last shift while it still fits
                 if (sinceLast < 4 && error(shift) < 5f) shift
-                else FrameAligner.translation(gpu, first, moving, maxShiftFraction = 0.04)?.also {
-                    shift = it
-                    lastRegistration = frameCount
-                } ?: SRMatrix.IDENTITY
+                else FrameAligner.translation(gpu, first, moving, maxShiftFraction = 0.04)?.also { lastRegistration = frameCount }
             }
+            val map = found ?: shift
+            if (!fit.accepts(FrameAligner.score(gpu, first, moving, map, evalEdge = 320))) return null
+            shift = map
             return SRMatrix.pixelScale(factor.toDouble()) * map * SRMatrix.pixelScale(1.0 / factor)
         }
     }

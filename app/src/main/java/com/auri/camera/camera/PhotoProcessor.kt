@@ -276,7 +276,8 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             }
             val s = stack ?: throw IOException("No night frames")
             job.highlight?.let { h ->
-                nightPicture(shot, h)?.let { p -> GpuContext.stills.submit { p(this).use { s.mergeHighlightAnchor(this, it, job.isTripod) } } }
+                val gain = rawBrightness(shot, frames[first]) / max(1e-9, rawBrightness(shot, h))
+                nightPicture(shot, h)?.let { p -> GpuContext.stills.submit { p(this).use { s.mergeHighlightAnchor(this, it, job.isTripod, gain.toFloat()) } } }
             }
             // The stack holds everything now
             job.frames = emptyList()
@@ -297,6 +298,10 @@ class PhotoProcessor(context: Context, private val settings: AppSettings) {
             stack?.let { s -> GpuContext.stills.submit { s.close() } }
         }
     }
+
+    /** Light a developed RAW frame stands for: exposure and every gain. */
+    private fun rawBrightness(shot: Shot, f: Frame): Double =
+        RawMetaFactory.fromCamera2(shot.traits.chars, f.result)?.let { it.exposureProduct() * it.postRawLinearGain() } ?: 0.0
 
     /** Sharpness of a night frame, judged by its middle so that no frame is developed twice in full. */
     private suspend fun nightSharpness(shot: Shot, f: Frame): Float {

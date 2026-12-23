@@ -42,6 +42,9 @@ Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide
   finishes the photo. After two uses in a row in which the app died, the GPU is left alone.
 - Frames are aligned and scaled in one interpolation, then decoded to linear light on the GPU.
 - The short highlight exposure is brightened to match the brightened anchor, not only the plain one.
+- The short night frame that rescues lamps is RAW when the others are, and is matched to their brightness; iOS blends in a finished picture. Lamp detail shows with AI denoise only, the classic denoiser smooths it.
+- A long exposure leaves out frames that cannot be lined up; iOS adds them unmoved.
+- RAW HDR+ takes at least three darker frames when highlights burn out, also in full sun.
 - Long Exposure sums live in GPU buffers instead of memory (12 or 20 bytes per pixel). Alignment works on copies of at most 1024 px.
 - Beyond an aligned frame's border its edge pixels repeat in all modes; iOS adds black there for Star Trails and Starry Sky.
 - The classic denoiser runs in strips of 1024 rows; its 256x256 probe samples plainly where Core Graphics filters in an undocumented way.

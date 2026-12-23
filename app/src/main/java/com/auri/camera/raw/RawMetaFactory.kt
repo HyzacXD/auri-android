@@ -233,6 +233,17 @@ object RawCapturePolicy {
      */
     const val REQUIRE_DIRECT_PHYSICAL_CAMERA_FOR_RAW: Boolean = true
 
+    /** From this share of burnt-out picture on, a burst is taken darker. */
+    private const val BURNT = 0.005f
+
+    /**
+     * Frames to take when [byLight] is what the brightness of the scene asks for. Burning highlights need a darker burst
+     * even in full sun, and darker frames need company against noise.
+     */
+    fun hdrFrames(byLight: Int, clippedShare: Float): Int = if (clippedShare >= BURNT) max(HIGHLIGHT_FRAMES, byLight) else byLight
+
+    const val HIGHLIGHT_FRAMES = 3
+
     data class HdrBurstPlan(
         /** Per-frame shutter duration in nanoseconds (identical across the burst for reliable alignment). */
         val exposureTimeNs: Long,
@@ -266,7 +277,7 @@ object RawCapturePolicy {
     ): HdrBurstPlan {
         val clipped = highlightClippedFraction.coerceIn(0f, 1f)
         val rawRatio = when {
-            clipped < 0.005f -> 1.0f
+            clipped < BURNT -> 1.0f
             clipped < 0.02f -> 1.5f
             clipped < 0.06f -> 2.5f
             else -> maxHdrRatio

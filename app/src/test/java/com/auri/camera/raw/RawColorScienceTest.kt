@@ -309,6 +309,16 @@ class RawColorScienceTest {
     }
 
     @Test
+    fun burningHighlightsGetDarkerFramesInFullSun() {
+        val bySun = com.auri.camera.engine.LeicaLowLightPolicy.rawBurstFrameCount(50f, 0.001, flashFired = false)
+        assertEquals(1, bySun)
+        assertEquals("nothing burns", 1, RawCapturePolicy.hdrFrames(bySun, 0.001f))
+        assertEquals(3, RawCapturePolicy.hdrFrames(bySun, 0.03f))
+        assertEquals("never fewer than the dark asks for", 5, RawCapturePolicy.hdrFrames(5, 0.03f))
+        assertTrue(RawCapturePolicy.planHdrBurst(1_000_000L, 50, 0.03f, desiredFrames = 3).hdrRatio > 2f)
+    }
+
+    @Test
     fun hdrBurstPlanAndZslRingHandleHighIsoAndEviction() {
         // High ISO exceeding declared camera range (59816) must be accepted cleanly
         val plan = RawCapturePolicy.planHdrBurst(

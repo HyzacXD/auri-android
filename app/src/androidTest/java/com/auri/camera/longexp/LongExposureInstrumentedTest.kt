@@ -8,6 +8,7 @@ import com.auri.camera.gpu.GpuImage
 import com.auri.camera.model.LongExposureMode
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -148,6 +149,19 @@ class LongExposureInstrumentedTest {
 
     @Test
     fun handheldSkyIsAligned() = handheldError(LongExposureMode.STARRY_SKY).let { assertTrue("$it/255", it < 4) }
+
+    @Test
+    fun framesOfAPhoneThatWasMovedAwayAreLeftOut() {
+        for (mode in listOf(LongExposureMode.SILKY_WATER, LongExposureMode.STARRY_SKY)) GpuContext.stills.run {
+            LongExposureAccumulator(context, w, h, mode).use { acc ->
+                fun add(dx: Double) = frame { x, y -> grey(texture(x + dx, y.toDouble())) }.use { acc.addFrame(this, it, false) }
+                for (n in 0..3) assertTrue("$mode $n", add(n * 1.0))
+                assertFalse("$mode far away", add(170.0))
+                assertTrue("$mode back again", add(2.0))
+                assertEquals(5, acc.frameCount)
+            }
+        }
+    }
 
     @Test
     fun driftingStarsDrawTrailsAndSurviveTheDenoiser() {
