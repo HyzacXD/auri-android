@@ -8,12 +8,15 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.os.Build
 import android.util.Log
 import android.util.Range
 import android.util.Size
 import com.auri.camera.model.ExifMetadata
 import com.auri.camera.raw.RawRect
+import com.auri.camera.video.VideoOffer
+import com.auri.camera.video.VideoSize
 import kotlin.math.abs
 
 /** The characteristics of one camera id that the engine uses. */
@@ -76,6 +79,41 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     val fpsRange: Range<Int>? = chars[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES]?.filter { it.upper <= 60 }
         ?.minWithOrNull(compareBy({ if (it.lower <= 15) 0 else it.lower }, { -it.upper }, { -it.lower }))
 
+    val curvePoints = if (CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in toneModes) chars[CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS] ?: 0 else 0
+    val reportsLensShift = CameraMetadata.STATISTICS_OIS_DATA_MODE_ON in modes(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES)
+    /** Sensor times count from the same start as those of the gyroscope. */
+    val realtime = chars[CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE] == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+    private val fpsRanges = chars[CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES].orEmpty()
+
+    private val hlg = Build.VERSION.SDK_INT >= 33 && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT in capabilities &&
+        chars[CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES]?.supportedProfiles?.contains(DynamicRangeProfiles.HLG10) == true
+
+    /** Sizes and rates come from the camera; whether an encoder keeps up is checked by [encodes]. */
+    fun videoOffer(encodes: (Int, Int, Int) -> Boolean): VideoOffer {
+        val sizes = LinkedHashMap<VideoSize, List<Int>>()
+        for (s in VideoSize.entries) {
+            val size = videoSize(s) ?: continue
+            val shortest = map?.getOutputMinFrameDuration(SurfaceTexture::class.java, size) ?: 0L
+            val rates = RATES.filter { fps -> fpsRange(fps) != null && (shortest <= 0 || shortest <= 1.02e9 / fps) && encodes(size.width, size.height, fps) }
+            if (rates.isNotEmpty()) sizes[s] = rates
+        }
+        return VideoOffer(
+            sizes, hlg, curvePoints,
+            makerSteady = Build.VERSION.SDK_INT >= 33 && CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION in modes(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
+            optical = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes
+        )
+    }
+
+    private fun videoSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)?.find { it.width == s.long && it.height == s.short }
+
+    /** The stream for video of [s]; without one, the largest wide picture the camera has. */
+    fun videoStream(s: VideoSize?): Size = s?.let(::videoSize)
+        ?: map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width <= 1920 && abs(it.width * 9.0 / it.height / 16 - 1) < 0.02 }?.maxByOrNull { it.width }
+        ?: previewSize(1920)
+
+    /** Always [fps], or at most [fps] where the camera has no such range; `null` when it cannot be that fast. */
+    fun fpsRange(fps: Int): Range<Int>? = fpsRanges.find { it.lower == fps && it.upper == fps } ?: fpsRanges.filter { it.upper == fps }.maxByOrNull { it.lower }
+
     val info: CameraInfo = run {
         val focal = chars[CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS]?.firstOrNull()
         val size = chars[CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE]
@@ -108,6 +146,7 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
 
         /** Phones with hidden lenses number them right after the public ones. */
         private const val HIDDEN_IDS = 10
+        private val RATES = listOf(24, 25, 30, 60)
 
         /**
          * All cameras that answer, hidden ones included. `cameraIdList` alone is not enough: the vivo X300 Pro lists two of
@@ -137,6 +176,7 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
             return found
         }
 
+        private fun Array<Range<Int>>?.orEmpty() = this ?: emptyArray()
         private fun IntArray?.orEmpty() = this ?: IntArray(0)
     }
 }

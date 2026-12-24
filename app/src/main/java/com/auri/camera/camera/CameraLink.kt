@@ -10,6 +10,7 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
@@ -20,6 +21,8 @@ import android.os.HandlerThread
 import android.util.Log
 import android.util.Size
 import android.view.Surface
+import com.auri.camera.video.LightSource
+import com.auri.camera.video.VideoPlan
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -59,7 +62,9 @@ class CameraBusyException(message: String) : IOException(message)
 class PhotoRefusedException(message: String) : IOException(message)
 
 /** Which pictures a session can deliver. */
-data class StreamPlan(val preview: Size, val jpeg: Size?, val raw: Size?, val fullRes: FullRes? = null)
+data class StreamPlan(val preview: Size, val jpeg: Size?, val raw: Size?, val fullRes: FullRes? = null, val video: VideoPlan? = null) {
+    internal val template get() = if (video != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
+}
 
 /**
  * One open camera and its session. All calls come from the camera thread; failures of the device arrive at [onLost].
@@ -121,7 +126,12 @@ class CameraLink(
         val d = device ?: throw IOException("Camera is closed")
         endSession()
         preview = surface
-        val outputs = arrayListOf(OutputConfiguration(surface))
+        val outputs = arrayListOf(OutputConfiguration(surface).also {
+            if (Build.VERSION.SDK_INT >= 33 && plan.video != null) {
+                if (plan.video.source == LightSource.HLG) it.dynamicRangeProfile = DynamicRangeProfiles.HLG10
+                it.timestampBase = OutputConfiguration.TIMESTAMP_BASE_SENSOR
+            }
+        })
         try {
             plan.jpeg?.let { size ->
                 val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, if (plan.fullRes != null) 2 else 4)
@@ -152,6 +162,8 @@ class CameraLink(
                     config.sessionParameters = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).also { full.apply(it, t) }.build()
                 }
             }
+            // Rate and stabilisation change the way the camera works, so it wants to know them before it starts
+            plan.video?.let { v -> config.sessionParameters = d.createCaptureRequest(plan.template).also { Controls(video = v).apply(it, traits!!) }.build() }
             d.createCaptureSession(config)
             session = limited(CONFIGURE_TIMEOUT, "Camera ${d.id} did not start") { ready.await() }
             this.plan = plan
@@ -163,7 +175,7 @@ class CameraLink(
 
     /** Runs the viewfinder with [controls]. */
     fun repeat(controls: Controls) = guarded { d, s, t ->
-        val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+        val b = d.createCaptureRequest(plan!!.template)
         b.addTarget(preview!!)
         controls.apply(b, t)
         s.setRepeatingRequest(b.build(), object : CameraCaptureSession.CaptureCallback() {
@@ -177,7 +189,7 @@ class CameraLink(
     suspend fun once(controls: Controls, change: (CaptureRequest.Builder) -> Unit): Long {
         val done = CompletableDeferred<Long>()
         guarded { d, s, t ->
-            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            val b = d.createCaptureRequest(plan!!.template)
             b.addTarget(preview!!)
             controls.apply(b, t)
             change(b)

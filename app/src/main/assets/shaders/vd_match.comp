@@ -1,0 +1,69 @@
+#version 310 es
+// Finds each block of 8 x 8 pixels of the frame in the one before. xy: where it was, relative to now, in pixels of this size.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform highp sampler2D uNow;
+layout(binding = 1) uniform highp sampler2D uPast;
+layout(binding = 2) uniform highp sampler2D uCoarse;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform bool uHasCoarse;
+uniform float uScale;   // pixels of this size in one of the coarser size
+uniform int uReach;
+
+float now[64];
+
+float cost(ivec2 corner, ivec2 move) {
+    ivec2 last = textureSize(uPast, 0) - 1;
+    float sum = 0.0;
+    for (int i = 0; i < 64; i++) sum += abs(now[i] - texelFetch(uPast, clamp(corner + ivec2(i & 7, i >> 3) + move, ivec2(0), last), 0).r);
+    return sum / 64.0;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (any(greaterThanEqual(gid, size))) return;
+    ivec2 corner = gid * 8;
+    ivec2 last = textureSize(uNow, 0) - 1;
+    for (int i = 0; i < 64; i++) now[i] = texelFetch(uNow, min(corner + ivec2(i & 7, i >> 3), last), 0).r;
+
+    ivec2 start = ivec2(0);
+    float least = cost(corner, start) - 0.0008;
+    if (uHasCoarse) {
+        // The movements of the blocks around it: at the edge of a subject one of them is right
+        ivec2 far = textureSize(uCoarse, 0) - 1;
+        vec2 at = (vec2(gid) + 0.5) * vec2(far + 1) / vec2(size) - 0.5;
+        ivec2 near = ivec2(floor(at));
+        for (int k = 0; k < 4; k++) {
+            vec2 v = texelFetch(uCoarse, clamp(near + ivec2(k & 1, k >> 1), ivec2(0), far), 0).xy;
+            ivec2 move = ivec2(round(v * uScale));
+            float c = cost(corner, move);
+            if (c < least) { least = c; start = move; }
+        }
+    }
+    ivec2 best = start;
+    for (int y = -uReach; y <= uReach; y++) for (int x = -uReach; x <= uReach; x++) {
+        if (x == 0 && y == 0) continue;
+        // Even walls look alike everywhere: a longer way has to be worth it
+        float c = cost(corner, start + ivec2(x, y)) + 0.0002 * length(vec2(x, y));
+        if (c < least) { least = c; best = start + ivec2(x, y); }
+    }
+    vec2 fine = vec2(0.0);
+    float mid = cost(corner, best);
+    if (mid > 0.0) {
+        for (int axis = 0; axis < 2; axis++) {
+            ivec2 s = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+            float a = cost(corner, best - s);
+            float b = cost(corner, best + s);
+            // Differences without sign grow in straight lines on both sides, not as a parabola
+            float steep = max(a, b) - mid;
+            if (steep > 0.0008) fine[axis] = clamp(0.5 * (a - b) / steep, -0.5, 0.5);
+        }
+    }
+    imageStore(uOut, gid, vec4(vec2(best) + fine, mid, 1.0));
+}

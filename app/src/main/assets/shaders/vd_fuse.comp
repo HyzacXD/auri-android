@@ -1,0 +1,104 @@
+#version 310 es
+// Adds a frame to the clean picture so far, moved to where things are now. Alpha: frames in it, of 16.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uNow;
+layout(binding = 1) uniform highp sampler2D uPast;
+layout(binding = 2) uniform highp sampler2D uMotion;
+
+vec3 soft(sampler2D s, vec2 p) {
+    vec2 k = 1.0 / vec2(textureSize(s, 0));
+    // Four reads between the pixels: the mean of 3 x 3 with more weight in the middle
+    return 0.25 * (textureLod(s, (p + vec2(0.5, 0.5)) * k, 0.0).rgb + textureLod(s, (p + vec2(-0.5, 0.5)) * k, 0.0).rgb
+        + textureLod(s, (p + vec2(0.5, -0.5)) * k, 0.0).rgb + textureLod(s, (p + vec2(-0.5, -0.5)) * k, 0.0).rgb);
+}
+
+/** Brightness counts most, colour finds what has the same brightness. */
+float apart(vec3 a, vec3 b) {
+    vec3 d = a - b;
+    float y = dot(d, vec3(0.299, 0.587, 0.114));
+    return abs(y) + 0.35 * (abs(d.r - y) + abs(d.b - y));
+}
+
+/** Where pixel p was in the frame before. The motion is stored for halves of the size. */
+vec2 origin(vec2 p, vec3 seen, out float off) {
+    vec2 at = p / 16.0;
+    vec2 smooth_ = p + 2.0 * textureLod(uMotion, at / vec2(textureSize(uMotion, 0)), 0.0).xy;
+    vec2 block = p + 2.0 * texelFetch(uMotion, min(ivec2(at), textureSize(uMotion, 0) - 1), 0).xy;
+    float a = apart(seen, soft(uPast, smooth_));
+    float b = apart(seen, soft(uPast, block));
+    off = min(a, b);
+    return a <= b ? smooth_ : block;
+}
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uNoise[8];    // expected difference by brightness
+uniform float uMost;        // frames to merge at most
+
+float expected(float light) {
+    float at = clamp(light, 0.0, 1.0) * 7.0;
+    int i = min(int(at), 6);
+    return max(mix(uNoise[i], uNoise[i + 1], at - float(i)), 0.0015);
+}
+
+/** Sharper than bilinear, which would blur a little more with every frame. */
+vec4 sharp(vec2 p) {
+    vec2 size = vec2(textureSize(uPast, 0));
+    vec2 c = floor(p - 0.5) + 0.5;
+    vec2 f = p - c;
+    if (all(lessThan(abs(f), vec2(0.02)))) return texelFetch(uPast, clamp(ivec2(c), ivec2(0), ivec2(size) - 1), 0);
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (c - 1.0) / size;
+    vec2 t12 = (c + w2 / w12) / size;
+    vec2 t3 = (c + 2.0) / size;
+    vec4 sum = textureLod(uPast, t12, 0.0) * w12.x * w12.y;
+    float w = w12.x * w12.y;
+    sum += textureLod(uPast, vec2(t12.x, t0.y), 0.0) * w12.x * w0.y; w += w12.x * w0.y;
+    sum += textureLod(uPast, vec2(t0.x, t12.y), 0.0) * w0.x * w12.y; w += w0.x * w12.y;
+    sum += textureLod(uPast, vec2(t3.x, t12.y), 0.0) * w3.x * w12.y; w += w3.x * w12.y;
+    sum += textureLod(uPast, vec2(t12.x, t3.y), 0.0) * w12.x * w3.y; w += w12.x * w3.y;
+    return sum / w;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (any(greaterThanEqual(gid, size))) return;
+    vec3 now = texelFetch(uNow, gid, 0).rgb;
+    vec2 p = vec2(gid) + 0.5;
+    vec3 seen = soft(uNow, p);
+    float noise = expected(dot(seen, vec3(0.299, 0.587, 0.114)));
+    float off;
+    vec2 from = origin(p, seen, off);
+    float trust = 1.0 - smoothstep(2.2, 4.5, off / noise);
+    if (any(lessThan(from, vec2(0.0))) || any(greaterThan(from, vec2(size)))) trust = 0.0;
+    vec4 past = sharp(from);
+    float frames = trust * min(clamp(past.a, 0.0, 1.0) * 16.0, uMost - 1.0);
+    vec3 merged = (now + past.rgb * frames) / (1.0 + frames);
+
+    // Without a past the neighbours have to help
+    float alone = 1.0 - clamp(frames / 2.0, 0.0, 1.0);
+    if (alone > 0.0) {
+        vec3 sum = now;
+        float w = 1.0;
+        for (int i = 0; i < 8; i++) {
+            ivec2 d = ivec2[8](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1), ivec2(2, 1), ivec2(-1, 2), ivec2(-2, -1), ivec2(1, -2))[i];
+            vec3 c = texelFetch(uNow, clamp(gid + d, ivec2(0), size - 1), 0).rgb;
+            float k = apart(c, seen) / (3.0 * noise);
+            k = exp(-k * k);
+            sum += c * k;
+            w += k;
+        }
+        merged = mix(merged, sum / w, 0.7 * alone);
+    }
+    imageStore(uOut, gid, vec4(merged, min(frames + 1.0, 16.0) / 16.0));
+}

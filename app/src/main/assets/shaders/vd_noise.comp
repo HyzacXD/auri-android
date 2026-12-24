@@ -1,0 +1,55 @@
+#version 310 es
+// How much a frame differs from the one before where nothing has changed: the noise as vd_fuse sees it. x: brightness, y: difference.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uNow;
+layout(binding = 1) uniform highp sampler2D uPast;
+layout(binding = 2) uniform highp sampler2D uMotion;
+
+vec3 soft(sampler2D s, vec2 p) {
+    vec2 k = 1.0 / vec2(textureSize(s, 0));
+    // Four reads between the pixels: the mean of 3 x 3 with more weight in the middle
+    return 0.25 * (textureLod(s, (p + vec2(0.5, 0.5)) * k, 0.0).rgb + textureLod(s, (p + vec2(-0.5, 0.5)) * k, 0.0).rgb
+        + textureLod(s, (p + vec2(0.5, -0.5)) * k, 0.0).rgb + textureLod(s, (p + vec2(-0.5, -0.5)) * k, 0.0).rgb);
+}
+
+/** Brightness counts most, colour finds what has the same brightness. */
+float apart(vec3 a, vec3 b) {
+    vec3 d = a - b;
+    float y = dot(d, vec3(0.299, 0.587, 0.114));
+    return abs(y) + 0.35 * (abs(d.r - y) + abs(d.b - y));
+}
+
+/** Where pixel p was in the frame before. The motion is stored for halves of the size. */
+vec2 origin(vec2 p, vec3 seen, out float off) {
+    vec2 at = p / 16.0;
+    vec2 smooth_ = p + 2.0 * textureLod(uMotion, at / vec2(textureSize(uMotion, 0)), 0.0).xy;
+    vec2 block = p + 2.0 * texelFetch(uMotion, min(ivec2(at), textureSize(uMotion, 0) - 1), 0).xy;
+    float a = apart(seen, soft(uPast, smooth_));
+    float b = apart(seen, soft(uPast, block));
+    off = min(a, b);
+    return a <= b ? smooth_ : block;
+}
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(gid, imageSize(uOut)))) return;
+    vec2 cell = vec2(textureSize(uNow, 0)) / vec2(imageSize(uOut));
+    float light = 0.0;
+    float diff = 0.0;
+    for (int j = 0; j < 6; j++) for (int i = 0; i < 6; i++) {
+        vec2 p = floor((vec2(gid) + (vec2(i, j) + 0.5) / 6.0) * cell) + 0.5;
+        vec3 seen = soft(uNow, p);
+        float off;
+        origin(p, seen, off);
+        light += dot(seen, vec3(0.299, 0.587, 0.114));
+        diff += off;
+    }
+    imageStore(uOut, gid, vec4(light / 36.0, diff / 36.0, 0.0, 1.0));
+}

@@ -83,6 +83,13 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     @Volatile
     var onSmallFrame: ((GrayImage, Long) -> Unit)? = null
 
+    /**
+     * Takes over in video mode: gets every new frame in the camera's size with its time and returns what the screen shows.
+     * Changes of the look wait for the next frame.
+     */
+    @Volatile
+    var onVideo: ((gpu: Gpu, frame: GpuImage, timestamp: Long) -> GpuImage)? = null
+
     /** Runs [block] on the GL thread, after everything the frame handlers did. */
     suspend fun <T> idle(block: () -> T): T = gpu.submit { block() }
 
@@ -179,6 +186,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
             held = null
         }
         val texture = camera ?: return showHeld()
+        onVideo?.let { return film(gpu, texture, it) }
         val size = frameSize
         val old = last?.takeIf { it.width == size.width && it.height == size.height }
         if (old == null) last?.close()
@@ -200,6 +208,18 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         }
         if (paused || !screen.isAttached) return
         graded(gpu, frame).use(::show)
+    }
+
+    private fun film(gpu: Gpu, texture: CameraTexture, develop: (Gpu, GpuImage, Long) -> GpuImage) {
+        last?.close()
+        last = null
+        texture.acquireImage(fullSize.width, fullSize.height).use { frame ->
+            val time = texture.timestampNs
+            if (time == 0L || time == seenNs) return
+            seenNs = time
+            develop(gpu, frame, time).use { if (!paused && screen.isAttached) show(it) }
+            framesDrawn++
+        }
     }
 
     /** The current frame as it is on the screen but ungraded, at most [maxEdge] long. */

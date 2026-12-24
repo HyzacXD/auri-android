@@ -4,7 +4,12 @@ import android.graphics.Rect
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.TonemapCurve
 import android.os.Build
+import com.auri.camera.video.Carrier
+import com.auri.camera.video.LightSource
+import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoRenderer
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -38,7 +43,11 @@ data class Controls(
     /** Photos without the vendor's heavy HDR processing (Authentic Lighting). Its colours and contrast stay. */
     val hdrOff: Boolean = false,
     /** Lets the phone answer with a picture from the moment of the press, which it may have already. */
-    val zeroLag: Boolean = false
+    val zeroLag: Boolean = false,
+    /** Set in video mode. */
+    val video: VideoPlan? = null,
+    /** [point] steers the focus only: a followed subject must not make the whole film brighter and darker. */
+    val pointFocusOnly: Boolean = false
 ) {
     fun apply(b: CaptureRequest.Builder, t: CameraTraits) {
         b[CaptureRequest.CONTROL_MODE] = CameraMetadata.CONTROL_MODE_AUTO
@@ -49,7 +58,25 @@ data class Controls(
         b[CaptureRequest.CONTROL_AWB_MODE] = awb
         b[CaptureRequest.CONTROL_AWB_LOCK] = awbLock
         if (CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in t.oisModes) {
-            b[CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE] = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+            // A lens that moves without telling would fight the correction by the gyroscope
+            val on = video == null || video.optical && (!video.ownSteady || t.reportsLensShift || CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF !in t.oisModes)
+            b[CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE] =
+                if (on) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF
+        }
+        video?.let { applyVideo(b, t, it) }
+    }
+
+    private fun applyVideo(b: CaptureRequest.Builder, t: CameraTraits, v: VideoPlan) {
+        b[CaptureRequest.CONTROL_CAPTURE_INTENT] = CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+        if (t.supports(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE)) {
+            b[CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE] = if (v.maker && Build.VERSION.SDK_INT >= 33) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION
+            else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        }
+        if (v.ownSteady && v.optical && t.reportsLensShift) b[CaptureRequest.STATISTICS_OIS_DATA_MODE] = CameraMetadata.STATISTICS_OIS_DATA_MODE_ON
+        if (v.source == LightSource.CARRIER) {
+            val p = Carrier.points(minOf(t.curvePoints, 128))
+            b[CaptureRequest.TONEMAP_MODE] = CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE
+            b[CaptureRequest.TONEMAP_CURVE] = TonemapCurve(p, p, p)
         }
     }
 
@@ -80,16 +107,18 @@ data class Controls(
             b[CaptureRequest.CONTROL_AE_MODE] = CameraMetadata.CONTROL_AE_MODE_OFF
             b[CaptureRequest.SENSOR_EXPOSURE_TIME] = ns
             b[CaptureRequest.SENSOR_SENSITIVITY] = x.iso.roundToInt()
-            b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, 33_333_333L)
+            b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, video?.let { 1_000_000_000L / it.fps } ?: 33_333_333L)
         } else {
             val fires = flash && !lightsTorch(t) && CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH in t.aeModes
             b[CaptureRequest.CONTROL_AE_MODE] = if (fires) CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH else CameraMetadata.CONTROL_AE_MODE_ON
             b[CaptureRequest.CONTROL_AE_LOCK] = aeLock && !flash
-            if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = t.evRange.clamp((ev / t.evStep).roundToInt())
-            t.fpsRange?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
+            // Log from an 8-bit picture: darker by what the colour shader makes brighter again
+            val protect = if (video?.source == LightSource.CARRIER || video?.source == LightSource.APPROXIMATE) VideoRenderer.PROTECT_EV else 0f
+            if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = t.evRange.clamp(((ev - protect) / t.evStep).roundToInt())
+            (video?.let { t.fpsRange(it.fps) } ?: t.fpsRange)?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
         }
         if (t.hasFlash) b[CaptureRequest.FLASH_MODE] = if (lightsTorch(t)) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
-        if (t.aeRegions) regions(t)?.let { b[CaptureRequest.CONTROL_AE_REGIONS] = it }
+        if (t.aeRegions && !pointFocusOnly) regions(t)?.let { b[CaptureRequest.CONTROL_AE_REGIONS] = it }
     }
 
     private fun applyFocus(b: CaptureRequest.Builder, t: CameraTraits) {
@@ -99,7 +128,9 @@ data class Controls(
             b[CaptureRequest.LENS_FOCUS_DISTANCE] = f.dioptres.coerceIn(0f, t.info.nearestFocus)
             return
         }
-        val wanted = if (f == Focus.Single) CameraMetadata.CONTROL_AF_MODE_AUTO else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+        val wanted = if (f == Focus.Single) CameraMetadata.CONTROL_AF_MODE_AUTO
+        else if (video != null && CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO in t.afModes) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+        else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         b[CaptureRequest.CONTROL_AF_MODE] = listOf(wanted, CameraMetadata.CONTROL_AF_MODE_AUTO, CameraMetadata.CONTROL_AF_MODE_OFF)
             .firstOrNull { it in t.afModes } ?: return
         if (t.afRegions) regions(t)?.let { b[CaptureRequest.CONTROL_AF_REGIONS] = it }

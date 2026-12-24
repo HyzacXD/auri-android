@@ -1,0 +1,71 @@
+#version 310 es
+// Skin and surroundings of a person graded apart. The coarse mask follows the edges of the picture.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform highp sampler2D uGraded;
+layout(binding = 1) uniform highp sampler2D uPlain;
+layout(binding = 2) uniform highp sampler2D uMask;      // person in r
+layout(binding = 3) uniform highp sampler2D uGuide;     // the picture the mask was made from
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform float uSkinProtect;
+uniform float uSkinWarmth;
+uniform float uSkinLight;
+uniform float uAroundLight;
+uniform float uAroundColour;
+
+const vec3 GREY = vec3(0.299, 0.587, 0.114);
+
+float person(vec2 uv, vec3 c) {
+    vec2 size = vec2(textureSize(uMask, 0));
+    vec2 at = uv * size - 0.5;
+    ivec2 near = ivec2(floor(at));
+    vec2 f = at - vec2(near);
+    float sum = 0.0;
+    float w = 1e-5;
+    for (int j = -1; j <= 2; j++) for (int i = -1; i <= 2; i++) {
+        ivec2 q = clamp(near + ivec2(i, j), ivec2(0), ivec2(size) - 1);
+        vec2 d = vec2(i, j) - f;
+        vec3 g = texelFetch(uGuide, q, 0).rgb - c;
+        float k = exp(-dot(d, d) * 0.7 - dot(g, g) * 60.0) + 1e-5 * exp(-dot(d, d));
+        sum += texelFetch(uMask, q, 0).r * k;
+        w += k;
+    }
+    return smoothstep(0.25, 0.75, sum / w);
+}
+
+/** Skin of every tone lies in one narrow range of hue; how bright it is does not matter. */
+float skin(vec3 c) {
+    float y = dot(c, GREY);
+    vec2 uv = vec2(c.b - y, c.r - y) / max(y, 0.04);
+    float amount = length(uv);
+    float hue = dot(uv, normalize(vec2(-0.62, 0.78))) / max(amount, 1e-4);
+    return smoothstep(0.90, 0.97, hue) * smoothstep(0.08, 0.18, amount) * (1.0 - smoothstep(1.1, 1.5, amount)) * smoothstep(0.03, 0.10, y);
+}
+
+/** Brighter or darker without touching black and white. */
+vec3 lift(vec3 c, float by) { return pow(max(c, 0.0), vec3(exp2(-by))); }
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (any(greaterThanEqual(gid, size))) return;
+    vec3 look = texelFetch(uGraded, gid, 0).rgb;
+    vec3 plain = texelFetch(uPlain, gid, 0).rgb;
+    float who = person((vec2(gid) + 0.5) / vec2(size), plain);
+    float face = who * skin(plain);
+
+    vec3 around = lift(look, uAroundLight);
+    around = max(mix(vec3(dot(around, GREY)), around, 1.0 + uAroundColour), 0.0);
+    // The colour of the skin comes back, the brightness stays that of the look
+    float y = dot(look, GREY);
+    vec3 own = plain * (y / max(dot(plain, GREY), 0.02));
+    vec3 body = mix(look, own, uSkinProtect * face);
+    body = mix(body, lift(body, uSkinLight), face);
+    body *= mix(vec3(1.0), vec3(1.0 + 0.10 * uSkinWarmth, 1.0 + 0.015 * uSkinWarmth, 1.0 - 0.10 * uSkinWarmth), face);
+    imageStore(uOut, gid, vec4(mix(around, body, who), 1.0));
+}
