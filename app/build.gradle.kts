@@ -19,7 +19,7 @@ android {
         versionName = "1.2.0-beta2"
         // An experiment that is installed next to the app and never takes its updates
         if (providers.gradleProperty("auri.preview").isPresent) {
-            applicationIdSuffix = ".preview"
+            applicationId = "com.auri.preview"
             versionCode = 29901
             versionName = "1.2.0-preview1"
         }

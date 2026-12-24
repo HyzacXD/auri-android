@@ -148,4 +148,4 @@ emulator computes everything in 32 bits. A simulation with every operation round
 - **Night** gets its local contrast back after the shadows are lifted.
 - **Silky Water** fills in the movement between frames.
 - **Every look:** colour tables are read between four corners instead of eight, finished photos are dithered to 8 bits. Film grain belongs to the picture instead of its pixels and is strongest in the midtones; halation is added as light. The viewfinder still shows the simple grain.
-- The preview is a separate app (`-Pauri.preview`, `com.auri.camera.preview`) and never finds updates.
+- The preview is a separate app (`-Pauri.preview`, `com.auri.preview`) and never finds updates.

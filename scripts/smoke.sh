@@ -3,7 +3,7 @@
 # Usage: scripts/smoke.sh <apk> [folder for the screenshots]. Removes the app from the emulator first and afterwards.
 set -u
 source "$(dirname "$0")/env.sh"
-apk="$1"; out="${2:-$(mktemp -d)}"; app=com.auri.camera
+apk="$1"; out="${2:-$(mktemp -d)}"; app="${AURI_APP:-com.auri.camera}"   # AURI_APP=com.auri.preview for Auri Preview
 exec 9>"${HOME}/.cache/auri/emulator.lock"; flock 9
 a() { adb -s emulator-5554 "$@" 9>&-; }
 a get-state >/dev/null || { echo "emulator-5554 is not running"; exit 1; }
