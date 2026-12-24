@@ -146,11 +146,13 @@ emulator computes everything in 32 bits. A simulation with every operation round
 iOS Auri has no video. Everything in `video/` is new; the reasons for the main choices:
 
 - **One camera stream.** Viewfinder, focus tracking and file use the same frame, so the screen shows what is recorded.
-- **Noise.** Each frame is merged with the clean picture so far (`VideoDenoiser`): block search, then a blend that trusts the past only within the measured noise. The search runs in the clean picture, not in the last frame: errors of 0.05 pixel a frame would otherwise add up and undo half of the gain.
+- **Every frame.** Android keeps only the newest frame for a viewfinder. A GPU thread that does nothing else takes each one at once and lines them up, for videos and long exposures (`FrameIntake`). While nothing is recorded the video viewfinder works in half size for 4K.
+- **60 frames a second** are offered whenever the encoder manages them, also when the camera does not list them, and requested. What the camera then delivers is measured; a lens that stays slower is remembered and falls back.
+- **Noise.** Off unless chosen. Each frame is merged with the clean picture so far (`VideoDenoiser`): block search, then a blend that trusts the past only within the measured noise. The search runs in the clean picture, not in the last frame: errors of 0.05 pixel a frame would otherwise add up and undo half of the gain.
 - **Stabilisation.** The maker's own up to 30 frames a second, else Auri's: gyroscope, corrected row by row, after Karpenko et al. (2011). Whether gyroscope and camera fit together is measured in the viewfinder; where they do not, the movement of the picture is used. A recorded frame waits up to 0.4 s, so the path knows what the hand does next. Optical stabilisation stays on beside it only if the camera reports how the lens moves.
-- **Log.** From the 10-bit HLG stream where camera and encoder have one, else from 8 bits with a tone curve of our own that can be undone exactly, one stop darker for the highlights. Files carry BT.709 tags, as there is no tag for log. Looks rest in log and HLG.
-- **Portrait.** The person mask of ML Kit and the hue of skin, not a skin network: the free ones have no clear licence.
-- **When the phone cannot keep up**, noise reduction pauses first, then portrait. Frames come before both.
+- **Log.** From the 10-bit HLG stream where camera and encoder have one, else from 8 bits with a tone curve of our own that can be undone exactly, one stop darker for the highlights; without either, from the usual picture as it is. Makers place middle grey differently, so a log picture is compared once with the usual one from just before the switch, and the difference is taken out of screen and file (`LightLevel`). Files carry BT.709 tags, as there is no tag for log. Looks rest in log and HLG.
+- **Portrait.** No switch: blur has its f-stops and shapes as for photos, and the sliders for skin and surroundings work as soon as one is moved. The person mask of ML Kit and the hue of skin, not a skin network: the free ones have no clear licence.
+- **When the phone cannot keep up**, noise reduction pauses first, then blur and portrait. Frames come before both.
 - **Front camera** films are saved as others see the person, not mirrored like the viewfinder.
 
 ## Detail and tones beyond iOS
@@ -161,5 +163,6 @@ First tried in the separate app Auri Preview.
 - **HQ, HQ RAW, RAW HDR+ and Ultra Pixel** measure how soft the picture is and undo that ("Polyblur", Delbracio et al. 2021). iOS sharpens by a fixed amount.
 - **Night** gets its local contrast back after the shadows are lifted.
 - **Silky Water** fills in the movement between frames.
+- **Long Exposure** adds every frame of the camera. How long the phone takes for one is learned for each scene and decides size and frame rate, up to 60 a second (`FramePace`). iOS uses what the viewfinder happens to draw.
 - **Every look:** colour tables are read between four corners instead of eight, finished photos are dithered to 8 bits. Film grain belongs to the picture instead of its pixels and is strongest in the midtones; halation is added as light. The viewfinder still shows the simple grain.
 - `-Pauri.preview` still builds the separate app (`com.auri.preview`) for experiments; it never finds updates.

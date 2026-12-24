@@ -5,6 +5,7 @@ import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuBuffer
 import com.auri.camera.gpu.GpuImage
+import com.auri.camera.gpu.Readback
 import com.auri.camera.gpu.Uniforms
 import com.auri.camera.model.LongExposureMode
 import com.auri.camera.multiframe.AlignFrame
@@ -76,11 +77,32 @@ class LongExposureAccumulator(
     var frameCount = 0
         private set
 
+    /** Has the GPU begin with what lining up [frame] needs. Doing other work before [addFrame] saves the wait for it. */
+    fun prepare(gpu: Gpu, frame: GpuImage, isTripod: Boolean): Prepared =
+        Prepared(frame, isTripod, if (isTripod) null else CiOps.reduceBlocks(gpu, frame, trackingFactor(frame), pad = 0).use { SmallCopy(it.width, it.height, gpu.downloadLater(it)) })
+
+    /** An sRGB [frame], which it owns, on its way into the exposure. */
+    class Prepared internal constructor(internal val frame: GpuImage, internal val isTripod: Boolean, internal val small: SmallCopy?) : AutoCloseable {
+        override fun close() {
+            small?.close()
+            frame.close()
+        }
+    }
+
+    internal class SmallCopy(val width: Int, val height: Int, private val data: Readback) : AutoCloseable by data {
+        fun gray() = gray(width, height, data.take())
+    }
+
+    /** Adds and closes [frame]; `false` as for the other. */
+    fun addFrame(gpu: Gpu, frame: Prepared): Boolean = frame.use { add(gpu, it.frame, it.isTripod) { it.small?.gray() ?: gray(gpu, it.frame) } }
+
     /** Adds an sRGB [frame], which stays the caller's. `false` when it was left out because it could not be lined up. */
-    fun addFrame(gpu: Gpu, frame: GpuImage, isTripod: Boolean): Boolean {
+    fun addFrame(gpu: Gpu, frame: GpuImage, isTripod: Boolean): Boolean = add(gpu, frame, isTripod) { gray(gpu, frame) }
+
+    private fun add(gpu: Gpu, frame: GpuImage, isTripod: Boolean, gray: () -> GrayImage): Boolean {
         if (frameCount >= MAX_FRAMES || frame.width <= 16 || frame.height <= 16) return false
         if (strips.isEmpty()) strips = allocate(gpu)
-        val map = align(gpu, frame, isTripod) ?: return false
+        val map = align(gpu, frame, isTripod, gray) ?: return false
         if (frameCount < 2) measureNoise(gpu, frame)
         val toFrame = map * FrameAligner.fit(frame.width, frame.height, width, height)
         val way = flow?.next(gpu, frame, toFrame)
@@ -142,15 +164,15 @@ class LongExposureAccumulator(
      * Place in [frame] of each pixel of the first frame. Where none can be found the last good one is tried, and `null`
      * means that the frame does not fit; iOS adds it unmoved, which doubles every edge.
      */
-    private fun align(gpu: Gpu, frame: GpuImage, isTripod: Boolean): SRMatrix? {
+    private fun align(gpu: Gpu, frame: GpuImage, isTripod: Boolean, gray: () -> GrayImage): SRMatrix? {
         val quick = trackingFactor(frame)
-        if (frameCount == 0) tracker = FrameTracker(gray(gpu, frame, quick))
+        if (frameCount == 0) tracker = FrameTracker(gray())
         else if (isTripod) return SRMatrix.IDENTITY
         // The second frame goes the slow way once, to learn how well frames of this scene fit
         if (frameCount > 1) {
             val up = SRMatrix.pixelScale(quick.toDouble())
             val down = SRMatrix.pixelScale(1.0 / quick)
-            tracker?.find(gray(gpu, frame, quick), down * shift * up)?.let { found ->
+            tracker?.find(gray(), down * shift * up)?.let { found ->
                 shift = up * found * down
                 return shift
             }
@@ -310,8 +332,8 @@ class LongExposureAccumulator(
     }
 
     companion object {
-        /** A minute of 30 frames a second. */
-        const val MAX_FRAMES = 2000
+        /** A minute of 60 frames a second. */
+        const val MAX_FRAMES = 4000
         private const val ALIGN_EDGE = 1024.0
         /** A multiple of the block sizes, so that no block straddles strips. */
         private const val STRIP = 512
@@ -323,9 +345,11 @@ class LongExposureAccumulator(
         private fun trackingFactor(frame: GpuImage) = ceil(max(frame.width, frame.height) / FrameTracker.EDGE).toInt().coerceAtLeast(1)
 
         private fun gray(gpu: Gpu, frame: GpuImage, factor: Int): GrayImage = CiOps.reduceBlocks(gpu, frame, factor, pad = 0).use { small ->
-            val v = gpu.downloadFloats(small)
-            GrayImage(small.width, small.height, FloatArray(small.width * small.height) { 0.299f * v[it * 4] + 0.587f * v[it * 4 + 1] + 0.114f * v[it * 4 + 2] })
+            gray(small.width, small.height, gpu.downloadFloats(small))
         }
+
+        private fun gray(width: Int, height: Int, v: FloatArray) =
+            GrayImage(width, height, FloatArray(width * height) { 0.299f * v[it * 4] + 0.587f * v[it * 4 + 1] + 0.114f * v[it * 4 + 2] })
 
         /** Modes whose lights move so fast that a trail would be cut where one frame ends and the next begins. */
         private fun joinsTrails(mode: LongExposureMode) = mode == LongExposureMode.NEON_TRAILS || mode == LongExposureMode.LIGHT_PAINTING
@@ -334,9 +358,10 @@ class LongExposureAccumulator(
         fun takesSharpPhoto(mode: LongExposureMode) =
             mode == LongExposureMode.NEON_TRAILS || mode == LongExposureMode.SILKY_WATER || mode == LongExposureMode.MOVING_CROWD
 
-        /** Long side of the frames to ask the camera for. Light Painting gets fewer pixels, so that no moment is missed. */
-        fun frameEdge(context: Context, mode: LongExposureMode) =
-            config(context, mode).let { max(it.maxWidth, it.maxHeight) }.let { if (mode == LongExposureMode.LIGHT_PAINTING) min(it, 3008) else it }
+        /** Long side of the frames to ask the camera for: no more pixels than this phone can add up without missing a frame. */
+        fun frameEdge(context: Context, mode: LongExposureMode) = pace(context).edge(mode, config(context, mode).let { max(it.maxWidth, it.maxHeight) })
+
+        fun pace(context: Context) = FramePace(context.getSharedPreferences("auri_long_exposure", Context.MODE_PRIVATE))
 
         @Volatile
         private var cached: Map<Int, AmbilightConfig>? = null

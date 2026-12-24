@@ -32,6 +32,7 @@ import com.auri.camera.gpu.GpuImage
 import com.auri.camera.gpu.ModeIntro
 import com.auri.camera.aperture.ApertureParams
 import com.auri.camera.library.MediaExport
+import com.auri.camera.longexp.FrameTally
 import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.longexp.LongExposurePacer
 import com.auri.camera.model.AppSettings
@@ -65,6 +66,7 @@ import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -156,7 +158,7 @@ class CameraEngine(
     private val _video = MutableStateFlow(VideoUi())
     val video: StateFlow<VideoUi> = _video.asStateFlow()
 
-    private val live = LiveView(app, handler) { LiveLook(liveParams(), exposure.iso) }
+    private val live = LiveView(app) { LiveLook(liveParams(), exposure.iso) }
     private val link = CameraLink(manager, handler, app.cacheDir, ::onResult, ::onLost)
     private val processor = PhotoProcessor(app, settings)
     private val gate = CaptureGate((memory / 12).coerceIn(150_000_000L, 700_000_000L)) { _queue.value = it }
@@ -348,6 +350,8 @@ class CameraEngine(
                     return
                 }
                 try {
+                    // The picture with the camera's own colours, to compare the light with
+                    if (plan.video?.source != null && link.plan != null && link.plan?.video?.source == null) usualLight = live.lightNow { VideoCurve.STANDARD.decode(it) }
                     endVideo()
                     closeStage()
                     _status.update { it.copy(isRunning = false) }
@@ -540,6 +544,7 @@ class CameraEngine(
         measured = sec > 0 && iso > 0
         if (special == null && measured) exposure = Exposure(sec, iso)
         if (measured) lastResult.value = Exposure(sec, iso)
+        r[CaptureResult.SENSOR_TIMESTAMP]?.let { longRun?.tally?.came(it) }
         r[CaptureResult.LENS_FOCUS_DISTANCE]?.let { focusDioptres = it }
         val af = r[CaptureResult.CONTROL_AF_STATE]
         val ae = r[CaptureResult.CONTROL_AE_STATE]
@@ -567,7 +572,7 @@ class CameraEngine(
         val film = videoParams.takeIf { mode == CaptureMode.VIDEO }
         val subject = _video.value.subject?.box
         val aperture = if (film == null) p.aperture
-        else ApertureParams(enabled = film.portrait && film.bokeh, fStop = film.fStop, focusX = subject?.x?.toDouble(), focusY = subject?.y?.toDouble())
+        else film.aperture.copy(focusX = subject?.x?.toDouble(), focusY = subject?.y?.toDouble())
         return p.copy(
             sceneTier = t.sceneTier, exposureSec = t.shutterSec, lensAperture = t.aperture, zoomRatio = max(0.5, z).toFloat(),
             aperture = aperture.copy(orientation = level.value.orientation.rawValue, depthZoom = max(1.0, z))
@@ -1071,6 +1076,7 @@ class CameraEngine(
 
     /** Nothing is known yet about this phone's ways to the full resolution. */
     val wantsFullResTrial get() = fullMemory.isEmpty
+    internal fun forgetFullResForTest() = fullMemory.forget()
 
     private val _fullResTest = MutableStateFlow<String?>(null)
     /** What the test in Settings found, or that it is running. */
@@ -1310,7 +1316,12 @@ class CameraEngine(
 
     private class LongRun {
         val finish = CompletableDeferred<Unit>()
+        val tally = FrameTally()
     }
+
+    /** How the last long exposure went, for the hardware report. */
+    @Volatile
+    private var longReport: String? = null
 
     private fun finishLongExposure() {
         longRun?.finish?.complete(Unit)
@@ -1335,6 +1346,7 @@ class CameraEngine(
         val fixed = if (s.traits.info.hasManualSensor) base.exposure?.let { ExposurePlans.LongPlan(it) }
             ?: ExposurePlans.longExposure(scene, exposure, s.traits.info.limits, steady, live.clippedShare(), seconds) else null
         val x = fixed?.exposure
+        val pace = LongExposureAccumulator.pace(app)
         val stack = LongExposureAccumulator(app, w, h, scene, x?.iso ?: exposure.iso, fixed?.gain ?: 1f)
         val title = scene.fullTitle.uppercase()
         feedback.shutter(isCurtain = true, isX2D = false)
@@ -1347,21 +1359,39 @@ class CameraEngine(
         _fx.update { it.copy(longPreview = live.snapshot()) }
         val exif = liveExif(s).let { e -> if (x != null) e.copy(exposureTime = x.sec, iso = x.iso.roundToInt()) else e }
         val held = holdFocus(700)
+        // One frame waits while the GPU prepares it, so that the processor need not. Only for the viewfinder's thread
+        var waiting: LongExposureAccumulator.Prepared? = null
         try {
             val sharp = sharpPhoto(s, scene, run)
-            setSpecial { if (x != null) it.copy(exposure = x, ev = 0f, awbLock = true, aeLock = false) else it.copy(awbLock = true, aeLock = true) }
+            val every = (pace.interval(scene, x?.sec ?: 0.0, w, h) * 1e9).toLong()
+            setSpecial { if (x != null) it.copy(exposure = x, frameNs = every, ev = 0f, awbLock = true, aeLock = false) else it.copy(awbLock = true, aeLock = true) }
             if (x != null) awaitExposure(x)
             val began = SystemClock.elapsedRealtime()
             val pacer = LongExposurePacer()
-            live.onFrame = { gpu, full ->
+            var work = 0L
+            var worked = 0
+            var previewCost = 0.0
+            live.onFrame = { gpu, frame, time ->
                 try {
-                    uprightCrop(gpu, full(), o, s.params).use { stack.addFrame(gpu, it, level.value.isTripodSteady) }
+                    val start = System.nanoTime()
+                    val next = stack.prepare(gpu, uprightCrop(gpu, frame, o, s.params), level.value.isTripodSteady)
+                    val ready = waiting
+                    waiting = next
+                    ready?.let { stack.addFrame(gpu, it) }
+                    run.tally.used(time)
                     val count = stack.frameCount
                     _capture.update { it.copy(longFrames = count) }
-                    if (pacer.wantsPreview((SystemClock.elapsedRealtime() - began) / 1000.0)) stack.preview(gpu)?.use { p ->
+                    if (pacer.wantsPreview((SystemClock.elapsedRealtime() - began) / 1000.0, previewCost)) stack.preview(gpu)?.use { p ->
+                        val from = System.nanoTime()
                         val turned = FrameGeometry.toPortraitScreen(o)
                         val bitmap = if (turned == 1) gpu.download(p) else RawDeveloper.applyOrientationShader(gpu, p, turned).use { gpu.download(it) }
                         _fx.update { it.copy(longPreview = bitmap) }
+                        previewCost = (System.nanoTime() - from) / 1e9
+                    }
+                    // The first frames are lined up thoroughly, which says nothing about the rest
+                    if (run.tally.count > 3) {
+                        work += System.nanoTime() - start
+                        worked++
                     }
                 } catch (e: IllegalStateException) {
                     Log.e(TAG, "long exposure frame lost", e)
@@ -1381,15 +1411,27 @@ class CameraEngine(
                 }
             }
             live.onFrame = null
+            GpuContext.preview.submit {
+                waiting?.let { stack.addFrame(this, it) }
+                waiting = null
+            }
+            val ms = work / 1e6 / max(1, worked)
+            pace.learn(scene, worked, ms, w, h)
+            longReport = "%d of %d frames, %d×%d, %.0f ms exposed every %.0f ms, %.0f ms work each".format(
+                stack.frameCount, run.tally.offered, w, h, (x?.sec ?: exposure.sec) * 1000, run.tally.everyMs, ms
+            )
             setSpecial(null)
             _capture.update { it.copy(label = "Rendering ${scene.fullTitle}...", progress = 0.80) }
             // Runs on the viewfinder's GL thread, so after its last frame
-            Log.i(TAG, "long exposure ${x?.label ?: "auto"}, ${(SystemClock.elapsedRealtime() - began) / 1000.0} s: ${stack.describe()}")
+            Log.i(TAG, "long exposure ${x?.label ?: "auto"}: $longReport; ${stack.describe()}")
             publish(processor.longExposure(GpuContext.preview, stack, s, scene, exif, sharp), s)
         } finally {
             live.onFrame = null
             withContext(NonCancellable) {
-                GpuContext.preview.submit { stack.close() }
+                GpuContext.preview.submit {
+                    waiting?.close()
+                    stack.close()
+                }
                 if (held) releaseFocus()
             }
         }
@@ -1457,8 +1499,21 @@ class CameraEngine(
 
     // --- video
 
+    private val videoPrefs = app.getSharedPreferences("video_speed", Context.MODE_PRIVATE)
+    private fun refusal(t: CameraTraits, size: VideoSize?, fps: Int) = "no_${t.id}_${size}_$fps"
+
+    /** The lens did not reach the chosen rate: remember that, and go on with what it can do. */
+    private fun tooSlow(t: CameraTraits, plan: VideoPlan, real: Int) {
+        if (stage?.plan != plan) return
+        Log.i(TAG, "camera ${t.id} gives $real instead of ${plan.fps} frames a second; ${t.speeds()}")
+        videoPrefs.edit().putBoolean(refusal(t, plan.size, plan.fps), true).apply()
+        offers.remove(t.id)
+        toast("This lens gives other apps only $real frames a second at ${plan.size?.label ?: "this size"}")
+        videoParamsChanged()
+    }
+
     private fun offer(t: CameraTraits) = offers.getOrPut(t.id) {
-        t.videoOffer { w, h, fps -> VideoCodec.entries.any { VideoEncoder.encodes(it, w, h, fps) } }
+        t.videoOffer({ size, fps -> videoPrefs.getBoolean(refusal(t, size, fps), false) }) { w, h, fps -> VideoCodec.entries.any { VideoEncoder.encodes(it, w, h, fps) } }
     }
 
     /** What was chosen, then with less and less of what phones may refuse. */
@@ -1474,7 +1529,7 @@ class CameraEngine(
         val plainer = o.copy(hlg = false, makerSteady = false)
         return listOf(
             plan(videoParams, o, VideoEncoder.encodes10), plan(videoParams, o.copy(makerSteady = false), VideoEncoder.encodes10),
-            plan(videoParams, plainer, VideoEncoder.encodes10),
+            plan(videoParams, plainer, VideoEncoder.encodes10), plan(videoParams.copy(fps = min(30, videoParams.fps)), plainer, VideoEncoder.encodes10),
             plan(videoParams.copy(size = VideoSize.HD, fps = 30, curve = VideoCurve.STANDARD), plainer, false)
         ).distinct().map { StreamPlan(t.videoStream(it.size), null, null, video = it) }
     }
@@ -1488,6 +1543,8 @@ class CameraEngine(
         if (!_video.value.isRecording && t != null && link.isRunning && videoPlans(t).first() != link.plan) restart()
     }
 
+    private var usualLight: DoubleArray? = null
+
     private fun openStage(t: CameraTraits) {
         val plan = link.plan?.video
         if (plan == null) {
@@ -1500,7 +1557,8 @@ class CameraEngine(
             val camera = StageCamera(
                 t.id, i.front, i.sensorOrientation, t.realtime, t.activeArray.height().toDouble() / t.activeArray.width(), t.activeArray.width(), t.reportsLensShift
             )
-            stage = VideoStage(app, live.context, plan, camera, ::frameLook, { s -> onCamera { subjectMoved(s) } }, ::toast)
+            stage = VideoStage(app, live.context, plan, camera, ::frameLook, { s -> onCamera { subjectMoved(s) } }, ::toast, { real -> onCamera { tooSlow(t, plan, real) } }, usualLight)
+            usualLight = null
             stageCamera = t
             live.onVideo = stage!!::frame
         }
@@ -1525,7 +1583,7 @@ class CameraEngine(
         s.focal = l.focalMM / WIDTH_35 * s.zoom
     }
 
-    private fun frameLook() = FrameLook(liveParams(), exposure.iso, videoParams, uprightTurns())
+    private fun frameLook() = FrameLook(liveParams(), exposure.iso, videoParams, uprightTurns(), link.traits?.let { 2f.pow(current().protection(it)) } ?: 1f)
 
     private fun uprightTurns() = when (level.value.orientation) {
         DeviceCaptureOrientation.PORTRAIT -> 0
@@ -1600,7 +1658,7 @@ class CameraEngine(
         // Before the microphone listens
         feedback.haptic(Haptic.HEAVY)
         try {
-            s.start(stream.width, stream.height, level.value.orientation.photoRotationAngle(t.info.front, t.info.sensorOrientation), videoParams.lowCut)
+            s.start(stream.width, stream.height, level.value.orientation.photoRotationAngle(t.info.front, t.info.sensorOrientation), videoParams.lowCut, videoParams.bitrate)
             _video.update { it.copy(isRecording = true, isPaused = false, seconds = 0.0, hasSound = s.hasSound) }
             if (!s.hasSound) toast("Recording without sound")
             tapeJob = scope.launch { watchTape(s) }
@@ -1767,7 +1825,7 @@ class CameraEngine(
     // --- reports
 
     /** One screen of text for support questions. */
-    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString()) + (stage?.let { "\nVideo: ${it.describe()}" } ?: "")
+    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString()) + (stage?.let { "\nVideo: ${it.describe()}\nVideo speed: ${link.traits?.speeds()}" } ?: "") + (longReport?.let { "\nLast long exposure: $it" } ?: "")
 
     /** Everything the cameras say about themselves, to copy. Without personal data. */
     fun cameraReport(): String = HardwareReport.cameras(manager)

@@ -11,9 +11,11 @@ import android.util.Log
 import android.view.Surface
 import kotlinx.coroutines.CompletableDeferred
 import java.io.IOException
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Compresses the pictures drawn into [surface] and writes them to [file]. */
-internal class VideoEncoder(plan: VideoPlan, private val width: Int, private val height: Int, private val file: MovieFile) {
+internal class VideoEncoder(plan: VideoPlan, private val width: Int, private val height: Int, private val file: MovieFile, private val quality: Double = 1.0) {
     private val thread = HandlerThread("auri-encoder").apply { start() }
     private val codec: MediaCodec
     val surface: Surface
@@ -87,7 +89,7 @@ internal class VideoEncoder(plan: VideoPlan, private val width: Int, private val
 
     private fun format(plan: VideoPlan, extras: Boolean) = MediaFormat.createVideoFormat(plan.codec.mime, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-        setInteger(MediaFormat.KEY_BIT_RATE, VideoPlan.bitrate(width, height, plan.fps, plan.codec, plan.curve))
+        setInteger(MediaFormat.KEY_BIT_RATE, bits(plan, width, height, if (extras) quality else min(1.0, quality)))
         setInteger(MediaFormat.KEY_FRAME_RATE, plan.fps)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         // Log has no number of its own in a video file; editors ask for it. BT.709 only says how colours were packed
@@ -140,6 +142,18 @@ internal class VideoEncoder(plan: VideoPlan, private val width: Int, private val
                     info.getCapabilitiesForType(VideoCodec.HEVC.mime).profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
             }
         }
+
+        private val most = java.util.concurrent.ConcurrentHashMap<VideoCodec, Int>()
+
+        /** The most bits a second that an encoder of this phone takes. */
+        private fun most(codec: VideoCodec): Int = most.getOrPut(codec) {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { i -> i.isEncoder && i.supportedTypes.any { it.equals(codec.mime, true) } }
+                .maxOfOrNull { it.getCapabilitiesForType(codec.mime).videoCapabilities.bitrateRange.upper } ?: 40_000_000
+        }
+
+        /** Bits a second of a recording with [VideoParams.bitrate] = [quality]. */
+        fun bits(plan: VideoPlan, width: Int, height: Int, quality: Double): Int =
+            (VideoPlan.bitrate(width, height, plan.fps, plan.codec, plan.curve) * quality).roundToInt().coerceAtMost(most(plan.codec))
 
         private val known = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 

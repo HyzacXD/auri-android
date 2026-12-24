@@ -713,18 +713,7 @@ class GpuContext(
             val byteSize = floatCount * 4
             ensureReadbackSsbo(byteSize)
 
-            val compiled = programCache.getCompute(SHADER_READBACK_FLOATS)
-            GLES31.glUseProgram(compiled.program)
-            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
-            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, img.tex)
-            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, readbackSsbo)
-            val u = Uniforms(compiled)
-            u.ivec2("uSize", w, h)
-
-            val gx = (w + compiled.localSizeX - 1) / compiled.localSizeX
-            val gy = (h + compiled.localSizeY - 1) / compiled.localSizeY
-            GLES31.glDispatchCompute(gx, gy, 1)
-            GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
+            copyFloats(img, readbackSsbo)
 
             GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, readbackSsbo)
             val mapped = GLES30.glMapBufferRange(
@@ -752,6 +741,64 @@ class GpuContext(
             }
             GlChecks.checkGl("downloadFloats(${w}x${h}, ${img.format})")
             return out
+        }
+
+        /** Has the GPU copy [img] into [ssbo] as floats. */
+        private fun copyFloats(img: GpuImage, ssbo: Int) {
+            val w = img.width
+            val h = img.height
+            val compiled = programCache.getCompute(SHADER_READBACK_FLOATS)
+            GLES31.glUseProgram(compiled.program)
+            GLES31.glActiveTexture(GLES31.GL_TEXTURE0)
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, img.tex)
+            GLES31.glBindBufferBase(GLES31.GL_SHADER_STORAGE_BUFFER, 0, ssbo)
+            val u = Uniforms(compiled)
+            u.ivec2("uSize", w, h)
+
+            val gx = (w + compiled.localSizeX - 1) / compiled.localSizeX
+            val gy = (h + compiled.localSizeY - 1) / compiled.localSizeY
+            GLES31.glDispatchCompute(gx, gy, 1)
+            GLES31.glMemoryBarrier(GLES31.GL_BUFFER_UPDATE_BARRIER_BIT)
+        }
+
+        override fun downloadLater(img: GpuImage): Readback {
+            check(!img.isClosed) { "Cannot downloadLater from closed GpuImage" }
+            check(img.owner == null || img.owner === this@GpuContext) { "downloadLater is for pictures of the same context" }
+            ensureTextureVisible(img.tex)
+            val count = img.width * img.height * 4
+            val ids = IntArray(1)
+            GLES31.glGenBuffers(1, ids, 0)
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ids[0])
+            GLES31.glBufferData(GLES31.GL_SHADER_STORAGE_BUFFER, count * 4, null, GLES31.GL_STREAM_READ)
+            copyFloats(img, ids[0])
+            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, 0)
+            GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+            GLES31.glFlush()
+            GlChecks.checkGl("downloadLater(${img.width}x${img.height})")
+            return object : Readback {
+                private var open = true
+
+                override fun take(): FloatArray {
+                    check(open) { "taken already" }
+                    try {
+                        GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, ids[0])
+                        val mapped = GLES30.glMapBufferRange(GLES31.GL_SHADER_STORAGE_BUFFER, 0, count * 4, GLES30.GL_MAP_READ_BIT) as? ByteBuffer
+                            ?: throw GpuException("glMapBufferRange returned null for downloadLater")
+                        val out = FloatArray(count)
+                        mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(out)
+                        GLES30.glUnmapBuffer(GLES31.GL_SHADER_STORAGE_BUFFER)
+                        return out
+                    } finally {
+                        GLES31.glBindBuffer(GLES31.GL_SHADER_STORAGE_BUFFER, 0)
+                        close()
+                    }
+                }
+
+                override fun close() {
+                    if (open) GLES31.glDeleteBuffers(1, ids, 0)
+                    open = false
+                }
+            }
         }
 
         private fun releaseReadbackSsbo() {

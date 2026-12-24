@@ -2,14 +2,13 @@ package com.auri.camera.camera
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.SurfaceTexture
-import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
 import com.auri.camera.engine.ImagePipeline
-import com.auri.camera.gpu.CameraTexture
 import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
@@ -19,6 +18,7 @@ import com.auri.camera.gpu.PreviewSurface
 import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.model.RenderParams
 import com.auri.camera.multiframe.GrayImage
+import com.auri.camera.video.LightLevel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,12 +36,12 @@ class LiveLook(val params: RenderParams, val iso: Float)
 
 /**
  * Camera frames → graded viewfinder, on [GpuContext.preview]. Frames that arrive while one is being drawn are skipped, so
- * a slow phone shows fewer frames instead of late ones. The ungraded frame is kept for snapshots.
+ * a slow phone shows fewer frames instead of late ones; only [onFrame] and [onVideo] get those too. The ungraded frame is kept for snapshots.
  *
  * Frames arrive upright for the portrait phone, and those of a front camera mirrored: Camera2 puts both into the transform
  * of a viewfinder surface.
  */
-class LiveView(context: Context, private val handler: Handler, private val look: () -> LiveLook) {
+class LiveView(context: Context, private val style: () -> LiveLook) {
     private val gpu = GpuContext.preview
     val context: GpuContext get() = gpu
     private val pipeline by lazy { ImagePipeline.getInstance(context) }
@@ -50,11 +50,18 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     private val busy = AtomicBoolean(false)
     private val again = AtomicBoolean(false)
 
+    private val intake = GpuContext("camera", share = GpuContext.stills)
+    private val intakeThread = HandlerThread("auri-frames", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
+
     // Only touched on the GL thread
-    private var camera: CameraTexture? = null
-    private var retired: CameraTexture? = null
+    @Volatile
+    private var camera: FrameIntake? = null
+    private var retired: FrameIntake? = null
+    /** A tiny copy of a recent frame, its shape and age. */
+    private var glance: GpuImage? = null
+    private var glanceAspect = 1.0
+    private var glanceAt = 0L
     private var last: GpuImage? = null
-    private var seenNs = 0L
     /** What the viewfinder showed when the intro began; stands in while the camera restarts. */
     private var held: GpuImage? = null
 
@@ -66,6 +73,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     /** Upright size of the frames, as the viewfinder shows them. */
     @Volatile
     private var frameSize = Size(3, 4)
+    @Volatile
     private var fullSize = frameSize
     val frameAspect: Float get() = frameSize.width.toFloat() / frameSize.height
 
@@ -74,11 +82,15 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     var paused = false
 
     /**
-     * Sees every new frame once, on the GL thread. `full` loads it in the camera's size; the caller closes that. Meanwhile the
-     * viewfinder is not drawn: something else covers it, and the time is needed.
+     * Gets every new frame once, in order, in the camera's size with its time, on the GL thread, and has to close it. Meanwhile
+     * the viewfinder is not drawn: something else covers it, and the time is needed.
      */
     @Volatile
-    var onFrame: ((gpu: Gpu, full: () -> GpuImage) -> Unit)? = null
+    var onFrame: ((gpu: Gpu, frame: GpuImage, timestamp: Long) -> Unit)? = null
+        set(value) {
+            field = value
+            aim()
+        }
 
     /** Sees a grey copy of every new frame, at most 512 pixels long, with the camera's time, on the GL thread. */
     @Volatile
@@ -90,6 +102,10 @@ class LiveView(context: Context, private val handler: Handler, private val look:
      */
     @Volatile
     var onVideo: ((gpu: Gpu, frame: GpuImage, timestamp: Long) -> GpuImage)? = null
+        set(value) {
+            field = value
+            aim()
+        }
 
     /** Runs [block] on the GL thread, after everything the frame handlers did. */
     suspend fun <T> idle(block: () -> T): T = gpu.submit { block() }
@@ -107,20 +123,27 @@ class LiveView(context: Context, private val handler: Handler, private val look:
 
     /** A new target for camera frames of [size] (as the sensor delivers them). */
     fun open(size: Size, sensorOrientation: Int): Surface {
-        val texture = gpu.run {
+        fullSize = if (sensorOrientation % 180 == 0) size else Size(size.height, size.width)
+        val k = min(1.0, VIEW_EDGE.toDouble() / max(size.width, size.height))
+        frameSize = Size((fullSize.width * k).roundToInt(), (fullSize.height * k).roundToInt())
+        return gpu.run {
             // The camera still draws into the last one until its new session runs; without it some cameras hang
             retired?.close()
             retired = camera
             camera = null
             closeCamera()
-            CameraTexture(gpu).also { camera = it }
-        }
-        fullSize = if (sensorOrientation % 180 == 0) size else Size(size.height, size.width)
-        val k = min(1.0, VIEW_EDGE.toDouble() / max(size.width, size.height))
-        frameSize = Size((fullSize.width * k).roundToInt(), (fullSize.height * k).roundToInt())
-        texture.setDefaultBufferSize(size.width, size.height)
-        texture.setOnFrameAvailableListener({ _: SurfaceTexture -> request() }, handler)
-        return Surface(texture.surfaceTexture)
+            FrameIntake(intake, intakeThread, frameSize, ::request).also {
+                it.setBufferSize(size)
+                camera = it
+            }
+        }.also { aim() }.surface
+    }
+
+    /** Whoever needs every frame gets it in full size, in order. */
+    private fun aim() {
+        val every = onFrame != null || onVideo != null
+        val bytes = fullSize.width * fullSize.height * 8L
+        camera?.want(if (every) fullSize else frameSize, if (every) (WAITING_BYTES / bytes).toInt().coerceIn(2, WAITING) else 1)
     }
 
     /** Draws the current frame again, for example after the look changed. */
@@ -167,7 +190,7 @@ class LiveView(context: Context, private val handler: Handler, private val look:
     private fun seconds(i: Intro) = if (i.start == 0L) 0f else (SystemClock.uptimeMillis() - i.start) / 1000f
 
     private fun graded(gpu: Gpu, frame: GpuImage): GpuImage {
-        val l = look()
+        val l = style()
         return pipeline.applyGrading(gpu, frame, l.params, l.iso, isPreview = true)
     }
 
@@ -186,41 +209,55 @@ class LiveView(context: Context, private val handler: Handler, private val look:
             held?.close()
             held = null
         }
-        val texture = camera ?: return showHeld()
-        onVideo?.let { return film(gpu, texture, it) }
-        val size = frameSize
-        val old = last?.takeIf { it.width == size.width && it.height == size.height }
-        if (old == null) last?.close()
-        last = null
-        val frame = texture.acquireImage(size.width, size.height, old)
-        last = frame
-        if (texture.timestampNs == 0L) return showHeld()
-        framesDrawn++
-        intro?.let { if (it.start == 0L) it.start = SystemClock.uptimeMillis() }
-        onSmallFrame?.let { see ->
-            if (texture.timestampNs != seenNs) see(LongExposureAccumulator.gray(gpu, frame), texture.timestampNs)
-            seenNs = texture.timestampNs
-        }
+        val source = camera ?: return showHeld()
+        onVideo?.let { develop -> return nextFrame(source) { film(gpu, it, develop) } }
         onFrame?.let { see ->
-            // Drawing again for a changed look must not show it the same moment twice
-            if (texture.timestampNs != seenNs) see(gpu) { texture.acquireImage(fullSize.width, fullSize.height) }
-            seenNs = texture.timestampNs
-            return
+            return nextFrame(source) {
+                see(gpu, it.image, it.timestamp)
+                framesDrawn++
+            }
         }
+        val arrived = source.newest()
+        if (arrived != null) {
+            last?.close()
+            last = arrived.image
+            framesDrawn++
+            look(gpu, arrived.image)
+            onSmallFrame?.invoke(LongExposureAccumulator.gray(gpu, arrived.image), arrived.timestamp)
+        }
+        val frame = last ?: return showHeld()
+        intro?.let { if (it.start == 0L) it.start = SystemClock.uptimeMillis() }
         if (paused || !screen.isAttached) return
         graded(gpu, frame).use(::show)
     }
 
-    private fun film(gpu: Gpu, texture: CameraTexture, develop: (Gpu, GpuImage, Long) -> GpuImage) {
+    /** Runs [use] for the frame that waits longest; it has to close it. The others follow after what else the GL thread has to do. */
+    private inline fun nextFrame(source: FrameIntake, use: (FrameIntake.Arrived) -> Unit) {
+        val a = source.next() ?: return
+        if (!source.isEmpty) again.set(true)
+        // The others are from before the change to full size
+        if (a.image.width == fullSize.width && a.image.height == fullSize.height) use(a) else a.close()
+    }
+
+    private fun look(gpu: Gpu, frame: GpuImage) {
+        if (framesDrawn % 10 != 1L) return
+        glance?.close()
+        glance = LightLevel.small(gpu, frame)
+        glanceAspect = frame.width.toDouble() / frame.height
+        glanceAt = SystemClock.uptimeMillis()
+    }
+
+    /** What the camera saw a moment ago, for [LightLevel]; `null` when that is too long ago. [light]: from the signal. */
+    fun lightNow(light: (Double) -> Double): DoubleArray? = gpu.run {
+        glance?.takeIf { SystemClock.uptimeMillis() - glanceAt < 2_000 }?.let { LightLevel.cells(downloadFloats(it), glanceAspect, light) }
+    }
+
+    private fun film(gpu: Gpu, a: FrameIntake.Arrived, develop: (Gpu, GpuImage, Long) -> GpuImage) {
         last?.close()
         last = null
-        texture.acquireImage(fullSize.width, fullSize.height).use { frame ->
-            val time = texture.timestampNs
-            if (time == 0L || time == seenNs) return
-            seenNs = time
-            develop(gpu, frame, time).use { if (!paused && screen.isAttached) show(it) }
-            framesDrawn++
-        }
+        look(gpu, a.image)
+        a.use { develop(gpu, it.image, it.timestamp).use { seen -> if (!paused && screen.isAttached) show(seen) } }
+        framesDrawn++
     }
 
     /** The current frame as it is on the screen but ungraded, at most [maxEdge] long. */
@@ -259,6 +296,8 @@ class LiveView(context: Context, private val handler: Handler, private val look:
             retired = null
             held?.close()
             held = null
+            glance?.close()
+            glance = null
         }
     }
 
@@ -266,10 +305,15 @@ class LiveView(context: Context, private val handler: Handler, private val look:
         scope.cancel()
         close()
         screen.close()
+        intakeThread.quitSafely()
+        intake.close()
     }
 
     private companion object {
         const val TAG = "AuriCamera"
         const val VIEW_EDGE = 1440
+        /** Frames that may wait while an earlier one takes long. */
+        const val WAITING = 6
+        const val WAITING_BYTES = 220_000_000L
     }
 }

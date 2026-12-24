@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.ConcurrentSkipListMap
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** What stays the same while a camera delivers video. */
 internal class StageCamera(
@@ -44,7 +45,11 @@ internal class SavedVideo(val uri: Uri, val name: String, val seconds: Double, v
  */
 internal class VideoStage(
     private val app: Context, private val gpu: GpuContext, val plan: VideoPlan, private val camera: StageCamera,
-    private val look: () -> FrameLook, private val onSubject: (Subject?) -> Unit, private val onNote: (String) -> Unit
+    private val look: () -> FrameLook, private val onSubject: (Subject?) -> Unit, private val onNote: (String) -> Unit,
+    /** The camera is not as fast as planned, though there is light enough. */
+    private val onSlow: (fps: Int) -> Unit,
+    /** [LightLevel.cells] of the usual picture right before this one. */
+    private var usual: DoubleArray? = null
 ) : AutoCloseable {
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val gyroscope: Sensor? = if (plan.ownSteady) sensors?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) else null
@@ -76,9 +81,19 @@ internal class VideoStage(
     /** Cameras without a clock shared with the sensors count from another start. */
     private val clockOffset = if (camera.realtime) 0L else SystemClock.elapsedRealtimeNanos() - System.nanoTime()
 
+    private val levels = app.getSharedPreferences("video_light", Context.MODE_PRIVATE)
+    private val levelKey = "${camera.id}_${plan.source}"
+    /** What the light of this camera and source has to be multiplied with. */
+    private var lightLevel = levels.getFloat(levelKey, 1f)
+
     // Only on the GL thread
     private var lastSeen: FrameClock? = null
     private var frames = 0
+    /** Frames of the camera that never got here. */
+    private var lost = 0
+    private var lastTime = 0L
+    private var work = 0.0
+    private var isSlow = false
     private var shape: FrameShape? = null
     private val guard = LoadGuard(plan.fps)
 
@@ -149,7 +164,15 @@ internal class VideoStage(
     }
 
     /** One camera frame in full size; the answer is what the screen shows. */
-    fun frame(context: Gpu, raw: GpuImage, timestamp: Long): GpuImage {
+    fun frame(context: Gpu, whole: GpuImage, timestamp: Long): GpuImage {
+        // Nobody sees more than the screen shows while nothing is recorded
+        val full = renderer.needsFull
+        val k = max(whole.width, whole.height) / VideoRenderer.SCREEN_EDGE
+        if (full || k < 2) return frame(context, whole, timestamp, full)
+        return VideoRenderer.small(context, whole, whole.width / k, whole.height / k, (k + 1) / 2).use { frame(context, it, timestamp, false) }
+    }
+
+    private fun frame(context: Gpu, raw: GpuImage, timestamp: Long, full: Boolean): GpuImage {
         val sideways = camera.sensorOrientation % 180 != 0
         val long = max(raw.width, raw.height)
         val s = FrameShape(
@@ -161,9 +184,38 @@ internal class VideoStage(
         shape = s
         val clock = FrameClock(timestamp + clockOffset, newest.exposure, newest.skew)
         val l = look()
+        if (plan.source != null) {
+            compareLight(context, raw, l.gain)
+            l.gain *= lightLevel
+        }
         watch(context, raw, clock, s, l)
+        if (lastTime != 0L && frames > SETTLING && timestamp - lastTime < 1_000_000_000) lost += (((timestamp - lastTime).toDouble() / every).roundToInt() - 1).coerceAtLeast(0)
+        lastTime = timestamp
+        checkSpeed()
         if (++frames > SETTLING && guard.frame(timestamp, every)) shed(l)
-        return renderer.frame(context, raw, clock, s, l)
+        val from = System.nanoTime()
+        return renderer.frame(context, raw, clock, s, l, full).also { work += ((System.nanoTime() - from) / 1e6 - work) / 30 }
+    }
+
+    /** In the dark a camera may take longer for each frame, which says nothing about what it can do. */
+    private fun checkSpeed() {
+        if (isSlow || plan.fps <= 30 || frames < SETTLING * 2 || recording != null) return
+        if (every < 1.25e9 / plan.fps || newest.exposure > every * 0.7) return
+        isSlow = true
+        onSlow((1e9 / every).roundToInt())
+    }
+
+    /** Once, when the exposure has settled and most likely still shows what the usual picture did. */
+    private fun compareLight(context: Gpu, raw: GpuImage, gain: Float) {
+        val before = usual ?: return
+        if (frames < SETTLING) return
+        usual = null
+        if (recording != null) return
+        val now = LightLevel.cells(LightLevel.small(context, raw).use { context.downloadFloats(it) }, raw.width.toDouble() / raw.height) { LightLevel.decode(plan.source, it) * gain }
+        val f = LightLevel.factor(before, now)
+        Log.i("AuriVideo", "light of camera ${camera.id} from ${plan.source}: $f, so far $lightLevel")
+        lightLevel = f?.toFloat() ?: return
+        levels.edit().putFloat(levelKey, lightLevel).apply()
     }
 
     /** Everything that needs a small grey copy of the frame. */
@@ -191,9 +243,9 @@ internal class VideoStage(
         if (l.video.denoise != VideoDenoise.OFF && !renderer.skipDenoise) {
             renderer.skipDenoise = true
             onNote("Noise reduction paused so that no frame is lost")
-        } else if (l.video.portrait && !renderer.skipPortrait) {
+        } else if (plan.source == null && (l.video.grades || l.video.aperture.enabled) && !renderer.skipPortrait) {
             renderer.skipPortrait = true
-            onNote("Portrait paused so that no frame is lost")
+            onNote("Blur and portrait paused so that no frame is lost")
         }
     }
 
@@ -223,7 +275,7 @@ internal class VideoStage(
     fun lengthNs() = recording?.timeline?.length(SystemClock.elapsedRealtimeNanos()) ?: 0L
 
     /** [width] x [height]: the camera's stream, as the sensor lies. [rotation]: clockwise turn that puts it upright. */
-    suspend fun start(width: Int, height: Int, rotation: Int, lowCut: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun start(width: Int, height: Int, rotation: Int, lowCut: Boolean, quality: Double = 1.0) = withContext(Dispatchers.IO) {
         check(recording == null)
         val microphone = SoundRecorder.open(app)
         var file: MovieFile? = null
@@ -231,7 +283,7 @@ internal class VideoStage(
         var sound: SoundRecorder? = null
         try {
             file = MovieFile(app, if (microphone != null) 2 else 1, rotation)
-            encoder = VideoEncoder(plan, width and 1.inv(), height and 1.inv(), file)
+            encoder = VideoEncoder(plan, width and 1.inv(), height and 1.inv(), file, quality)
             encoder.start()
             val timeline = Timeline(SystemClock.elapsedRealtimeNanos())
             val surface = encoder.surface
@@ -274,9 +326,9 @@ internal class VideoStage(
     /** For the hardware report. */
     fun describe(): String = buildString {
         append("${plan.size?.label ?: "small"} ${plan.fps} fps · ${plan.curve.short}")
-        plan.source?.let { append(" from ${it.name.lowercase()}") }
+        plan.source?.let { append(" from ${it.name.lowercase()}, light ×${"%.2f".format(java.util.Locale.US, lightLevel)}") }
         append(if (plan.maker) " · maker's stabilisation" else if (!plan.ownSteady) "" else if (usesGyro) " · gyro ${gyro.frequency.toInt()}/s, ${if (settled) "${delay / 1_000_000} ms" else "not compared yet"}" else " · picture movement")
-        append(" · frame every ${every / 1_000_000} ms")
+        append(" · frame every ${every / 1_000_000} ms, $lost of ${frames + lost} lost, ${work.roundToInt()} ms work")
     }
 
     /** The recording has to be stopped before. */

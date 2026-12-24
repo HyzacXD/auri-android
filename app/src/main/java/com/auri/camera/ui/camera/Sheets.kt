@@ -84,8 +84,10 @@ internal fun CameraSheet(vm: CameraViewModel, sheet: CameraViewModel.Sheet, scre
     CameraViewModel.Sheet.VIDEO -> VideoSheet(vm, maxOf(120.dp, screen * 0.5f - 60.dp), modifier)
     CameraViewModel.Sheet.APERTURE -> Panel(listOf(Color(0.07f, 0.07f, 0.085f, 0.97f), Color(0.07f, 0.07f, 0.085f, 0.97f)), vm, modifier) {
         val p by vm.aperture.params.collectAsStateWithLifecycle()
+        val film by vm.videoSettings.params.collectAsStateWithLifecycle()
         val depth by vm.aperture.depthState.collectAsStateWithLifecycle()
-        ApertureControls(p, depth, onClose = vm::closeSheet, onChange = vm.aperture::set)
+        if (vm.isVideo) ApertureControls(film.aperture, depth, onClose = vm::closeSheet) { a -> vm.videoSettings.set(film.copy(aperture = a)) }
+        else ApertureControls(p, depth, onClose = vm::closeSheet, onChange = vm.aperture::set)
     }
 }
 

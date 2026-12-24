@@ -113,6 +113,8 @@ class CameraScreenInstrumentedTest {
     fun introAndTourAreDoneByHand() {
         settings.setUpdateNoticeSeen(false)
         settings.setHasCompletedTour(false)
+        // Only a phone that has not tried yet uses the intro for that
+        (context.applicationContext as com.auri.camera.AuriApplication).camera.forgetFullResForTest()
         launch(introDone = false)
         waitFor { hand.sees("Turn the ring") }
         // It uses the time to find out how this phone takes its largest photos
@@ -238,9 +240,17 @@ class CameraScreenInstrumentedTest {
         waitFor { vm.engine.video.value.plan != null }
         waitFor { hand.sees("Record") }
         shot("video_1", 2_500)
+        hand.tap("Background blur")
+        waitFor { vm.sheet == CameraViewModel.Sheet.APERTURE }
+        hand.tap("OFF")
+        waitFor { vm.videoSettings.params.value.aperture.enabled }
+        shot("video_1_blur", 1_500)
+        onMain { vm.videoSettings.set(vm.videoSettings.params.value.let { it.copy(aperture = it.aperture.copy(enabled = false)) }); vm.closeSheet() }
         hand.tap("Video settings")
         waitFor { hand.sees("Stabilisation: Standard") }
         shot("video_2_sheet", 1_500)
+        repeat(3) { instrumentation.uiAutomation.executeShellCommand("input swipe 360 1400 360 900 300").close(); Thread.sleep(900) }
+        shot("video_2_bitrate", 500)
         onMain { vm.videoSettings.set(vm.videoSettings.params.value.copy(curve = com.auri.camera.video.VideoCurve.S_LOG3, denoise = com.auri.camera.video.VideoDenoise.OFF)) }
         waitFor { vm.engine.video.value.plan?.curve == com.auri.camera.video.VideoCurve.S_LOG3 }
         shot("video_3_log", 1_500)
@@ -394,7 +404,7 @@ class CameraScreenInstrumentedTest {
         assertEquals("a second tap leads back", CaptureMode.NORMAL, onMain { vm.mode })
 
         for ((sheet, open) in listOf<Pair<CameraViewModel.Sheet, () -> Unit>>(
-            CameraViewModel.Sheet.MORE to { hand.tap("MORE ▾") },
+            CameraViewModel.Sheet.MORE to { hand.tap("+") },
             CameraViewModel.Sheet.PRO to { hand.tap("Pro controls") },
             CameraViewModel.Sheet.APERTURE to { hand.tap("Aperture") },
             CameraViewModel.Sheet.FILTER to { hand.tap("Look:", part = true) }

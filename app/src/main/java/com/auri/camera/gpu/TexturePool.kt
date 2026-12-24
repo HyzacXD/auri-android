@@ -16,7 +16,8 @@ import java.util.ArrayDeque
  */
 internal class TexturePool(
     private val owner: GpuContext,
-    val budgetBytes: Long = DEFAULT_BUDGET_BYTES
+    /** Free textures kept for reuse. A budget below what one frame needs makes the driver allocate them anew every time. */
+    @Volatile var budgetBytes: Long = DEFAULT_BUDGET_BYTES
 ) {
     data class Key(val width: Int, val height: Int, val format: Fmt)
 
@@ -57,7 +58,9 @@ internal class TexturePool(
         val key = Key(width, height, format)
         val reused: Entry? = synchronized(lock) {
             val bucket = freeByKey[key]
-            val entry = if (bucket != null && bucket.isNotEmpty()) bucket.removeLast() else null
+            // Another context may have given a texture back in the middle of the work that reads it
+            val entry = bucket?.lastOrNull { e -> e.lastReadSync?.let { it.producer !== owner && it.isOpen } != true }
+            if (entry != null) bucket.remove(entry)
             if (entry != null) {
                 lruOrder.remove(entry)
                 _cachedBytes -= entry.bytes

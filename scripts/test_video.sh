@@ -30,7 +30,7 @@ run() {
     e logcat -d -s AuriVideo AuriVideoTest AuriCamera AndroidRuntime > "$logs/$1.log"
 }
 P=com.auri.camera
-[[ $parts == *gpu* ]] && run gpu $P.video.VideoGpuInstrumentedTest
+[[ $parts == *gpu* ]] && run gpu "$P.video.VideoGpuInstrumentedTest,$P.camera.LiveFramesInstrumentedTest,$P.camera.CameraEngineInstrumentedTest#longExposure"
 [[ $parts == *person* && -f ${AURI_PERSON:-} ]] && e push "$AURI_PERSON" /data/local/tmp/auri_person.png >/dev/null && e shell chmod 644 /data/local/tmp/auri_person.png \
     && run person $P.video.VideoPersonInstrumentedTest
 [[ $parts == *camera* ]] && run camera $P.video.VideoRecordingInstrumentedTest

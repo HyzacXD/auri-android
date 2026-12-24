@@ -68,10 +68,14 @@ internal class EncoderSurface(private val context: GpuContext, surface: Surface,
     fun draw(frame: GpuImage, bands: GpuImage, shape: FrameShape, toUpright: FloatArray, timeNs: Long) {
         context.syncForeignImageForRead(frame)
         GLES31.glMemoryBarrier(GLES31.GL_TEXTURE_FETCH_BARRIER_BIT)
-        // Another context sees what was drawn only after a flush
+        // A flush only sends the work off. Without waiting for its end the encoder films a picture whose blocks are partly those of
+        // an earlier frame, or still black
+        val drawn = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
         GLES31.glFlush()
+        var filmed = 0L
         if (!EGL14.eglMakeCurrent(display, window, window, egl)) throw GpuException("Encoder is gone: 0x${EGL14.eglGetError().toString(16)}")
         try {
+            waitFor(drawn)
             if (program == 0) {
                 program = link()
                 val ids = IntArray(1)
@@ -100,11 +104,21 @@ internal class EncoderSurface(private val context: GpuContext, surface: Surface,
             GLES31.glDrawArrays(GLES31.GL_TRIANGLES, 0, 3)
             val error = GLES31.glGetError()
             if (error != 0) Log.w("AuriVideo", "encoder picture: GL error 0x${error.toString(16)}")
+            filmed = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
             EGLExt.eglPresentationTimeANDROID(display, window, timeNs)
             if (!EGL14.eglSwapBuffers(display, window)) throw GpuException("Encoder takes no picture: 0x${EGL14.eglGetError().toString(16)}")
         } finally {
             context.makeDefaultSurfaceCurrent()
+            // The next frame may be drawn into the same memory, but only after this one was read
+            waitFor(filmed)
         }
+    }
+
+    /** Has the GPU, not the processor, finish [sync] before anything that follows in the current context. */
+    private fun waitFor(sync: Long) {
+        if (sync == 0L) return
+        GLES30.glWaitSync(sync, 0, GLES30.GL_TIMEOUT_IGNORED)
+        GLES30.glDeleteSync(sync)
     }
 
     private fun link(): Int {

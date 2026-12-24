@@ -75,13 +75,13 @@ class VideoPersonInstrumentedTest {
     @Test
     fun portraitKeepsSkinWhileTheLookChangesTheRest() {
         val plan = VideoPlan(VideoSize.HD, 30, VideoCurve.STANDARD, null, VideoCodec.AVC, tenBit = false, maker = false, optical = false, margin = 0.0)
-        val video = VideoParams(denoise = VideoDenoise.OFF, portrait = true, bokeh = false, skinProtect = 1.0, skinLight = 0.0, surroundingsLight = -0.6, surroundingsColour = -0.8)
+        val video = VideoParams(denoise = VideoDenoise.OFF, skinProtect = 1.0, skinLight = 0.0, surroundingsLight = -0.6, surroundingsColour = -0.8)
         val renderer = VideoRenderer(gpu, ImagePipeline.getInstance(context), plan, mirrored = false, sensorOrientation = 90, path = null, budget = 100_000_000)
         val picture = frame(0)
         fun show(v: VideoParams): Bitmap = gpu.run {
             upload(picture).use { f -> renderer.frame(this, f, FrameClock(0, 0, 0), FrameShape(540, 960, 700.0), FrameLook(RenderParams(), 100f, v, 0)).use { download(it) } }
         }
-        val plain = show(video.copy(portrait = false))
+        val plain = show(video.withoutGrades())
         var out = show(video)
         repeat(12) { Thread.sleep(400); out = show(video) }
         gpu.run { renderer.close() }

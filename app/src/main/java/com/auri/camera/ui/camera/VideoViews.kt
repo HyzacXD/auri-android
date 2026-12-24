@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -36,6 +37,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.auri.camera.model.XPanTheme
+import com.auri.camera.ui.common.ApertureRuler
 import com.auri.camera.ui.common.LabeledSlider
 import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
@@ -50,10 +53,15 @@ import com.auri.camera.video.Steadiness
 import com.auri.camera.video.VideoCodec
 import com.auri.camera.video.VideoCurve
 import com.auri.camera.video.VideoDenoise
+import com.auri.camera.video.VideoEncoder
+import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoSize
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal val recordRed = Color(0.93f, 0.16f, 0.14f)
 
@@ -62,6 +70,8 @@ internal val recordRed = Color(0.93f, 0.16f, 0.14f)
 internal fun BoxScope.VideoOverlay(vm: CameraViewModel) {
     val recording by remember { vm.engine.video.map { it.isRecording }.distinctUntilChanged() }.collectAsStateWithLifecycle(vm.engine.video.value.isRecording)
     SubjectFrame(vm)
+    // Above the photo button while recording
+    BlurButton(vm, Modifier.align(Alignment.BottomEnd).padding(bottom = if (recording) 56.dp else 0.dp))
     if (!recording) return
     val v by vm.engine.video.collectAsStateWithLifecycle()
     Row(
@@ -78,6 +88,24 @@ internal fun BoxScope.VideoOverlay(vm: CameraViewModel) {
     }
     RoundAction(if (v.isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (v.isPaused) "Go on" else "Pause", Modifier.align(Alignment.BottomStart), vm.engine::pauseRecording)
     RoundAction(Icons.Filled.PhotoCamera, "Take a photo", Modifier.align(Alignment.BottomEnd), vm.engine::photoFromVideo)
+}
+
+/** Opens the f-stops; looks and blur rest in log. */
+@Composable
+private fun BlurButton(vm: CameraViewModel, modifier: Modifier) {
+    val p by vm.videoSettings.params.collectAsStateWithLifecycle()
+    if (p.curve != VideoCurve.STANDARD) return
+    val a = p.aperture
+    Box(
+        modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Background blur"
+            stateDescription = if (a.enabled) a.fLabel else "Off"
+        }.size(64.dp).tap { vm.toggle(CameraViewModel.Sheet.APERTURE) }, Alignment.Center
+    ) {
+        Box(Modifier.size(42.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape).border(1.dp, if (a.enabled) XPanTheme.amber else white(0.3f), CircleShape), Alignment.Center) {
+            Text(if (a.enabled) a.fLabel else "ƒ", color = if (a.enabled) XPanTheme.amber else Color.White, fontSize = if (a.enabled) 12.sp else 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
 }
 
 @Composable
@@ -154,21 +182,33 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
                 Switch("Wind filter", "Cuts low rumble from the sound", p.lowCut) { set(p.copy(lowCut = it)) }
                 if (plan?.tenBit != true) Choices("Format", VideoCodec.entries.map { it.label }, (plan?.codec ?: p.codec).ordinal) { set(p.copy(codec = VideoCodec.entries[it])) }
             }
+            if (!v.isRecording && plan != null) {
+                val size = plan.size ?: VideoSize.HD
+                val bits = { q: Double -> VideoEncoder.bits(plan, size.long, size.short, q) }
+                LabeledSlider("Bitrate", p.bitrate, VideoPlan.BITRATES, { "${(bits(it) / 1e6).roundToInt()} Mb" }) { q -> set(p.copy(bitrate = if (abs(q - 1) < 0.06) 1.0 else q)) }
+                Note("${if (p.bitrate == 1.0) "Recommended. " else ""}Megabits a second. Ten minutes take about ${String.format(Locale.US, "%.1f", bits(p.bitrate) * 600.0 / 8e9)} GB.")
+            }
             HorizontalDivider(color = white(0.14f))
             Heading("PORTRAIT")
             if ((plan?.curve ?: p.curve) != VideoCurve.STANDARD) Note("Portrait works with Standard colour.")
             else {
-                Switch("Portrait video", "Skin and surroundings graded apart", p.portrait) { set(p.copy(portrait = it)) }
-                if (p.portrait) {
-                    Switch("Background blur", "Simulated, needs a fast phone", p.bokeh) { set(p.copy(bokeh = it)) }
-                    if (p.bokeh) LabeledSlider("Aperture", p.fStop, 1.4..8.0, { String.format(Locale.US, "ƒ%.1f", it) }) { set(p.copy(fStop = it)) }
-                    val signed = { x: Double -> String.format(Locale.US, "%+.0f", x * 100) }
-                    LabeledSlider("Natural Skin", p.skinProtect, 0.0..1.0, { "${(it * 100).toInt()}%" }) { set(p.copy(skinProtect = it)) }
-                    LabeledSlider("Skin Warmth", p.skinWarmth, -1.0..1.0, signed) { set(p.copy(skinWarmth = it)) }
-                    LabeledSlider("Skin Light", p.skinLight, -1.0..1.0, signed) { set(p.copy(skinLight = it)) }
-                    LabeledSlider("Surroundings Light", p.surroundingsLight, -1.0..1.0, signed) { set(p.copy(surroundingsLight = it)) }
-                    LabeledSlider("Surroundings Colour", p.surroundingsColour, -1.0..1.0, signed) { set(p.copy(surroundingsColour = it)) }
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Text("Background Blur", Modifier.weight(1f), Color.White, 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (p.aperture.enabled) Choice("Turn off", false) { set(p.copy(aperture = p.aperture.copy(enabled = false))) }
+                    Text(if (p.aperture.enabled) p.aperture.fLabel else "Off", color = if (p.aperture.enabled) XPanTheme.amber else white(0.5f), fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
+                ApertureRuler(p.aperture.fStop, Modifier.alpha(if (p.aperture.enabled) 1f else 0.6f)) { set(p.copy(aperture = p.aperture.copy(fStop = it, enabled = true))) }
+                Note("Slide for more or less. Shapes are behind the ƒ button on the picture. Needs a fast phone.")
+                val signed = { x: Double -> String.format(Locale.US, "%+.0f", x * 100) }
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Text("Skin and Surroundings", Modifier.weight(1f), Color.White, 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (p.grades) Choice("Reset", false) { set(p.withoutGrades()) }
+                }
+                LabeledSlider("Natural Skin", p.skinProtect, 0.0..1.0, { "${(it * 100).toInt()}%" }) { set(p.copy(skinProtect = it)) }
+                LabeledSlider("Skin Warmth", p.skinWarmth, -1.0..1.0, signed) { set(p.copy(skinWarmth = it)) }
+                LabeledSlider("Skin Light", p.skinLight, -1.0..1.0, signed) { set(p.copy(skinLight = it)) }
+                LabeledSlider("Surroundings Light", p.surroundingsLight, -1.0..1.0, signed) { set(p.copy(surroundingsLight = it)) }
+                LabeledSlider("Surroundings Colour", p.surroundingsColour, -1.0..1.0, signed) { set(p.copy(surroundingsColour = it)) }
             }
         }
     }

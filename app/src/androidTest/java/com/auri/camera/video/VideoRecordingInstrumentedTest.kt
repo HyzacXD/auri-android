@@ -167,7 +167,7 @@ class VideoRecordingInstrumentedTest {
 
     @Test
     fun everythingAtOnceStillMakesAFile() {
-        begin(VideoParams(denoise = VideoDenoise.STRONG, steadiness = Steadiness.ACTIVE, tracking = true, portrait = true, bokeh = false))
+        begin(VideoParams(denoise = VideoDenoise.STRONG, steadiness = Steadiness.ACTIVE, tracking = true, skinProtect = 0.5, skinLight = 0.15))
         // The emulator's back camera cannot zoom
         engine.toggleFrontBack()
         await("front camera", 25_000, engine.status) { it.isFront && it.isRunning }
@@ -217,10 +217,22 @@ class VideoRecordingInstrumentedTest {
         assertTrue("chosen by the tap: $s", s.chosen && s.box.contains(0.6f, 0.5f))
     }
 
+    /** Switching from the usual picture to log compares the two; the emulator's room is equally bright in both. */
+    @Test
+    fun theLightOfLogIsComparedWithTheUsualPicture() {
+        val levels = InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("video_light", android.content.Context.MODE_PRIVATE)
+        levels.edit().clear().commit()
+        begin(quick)
+        frames(12)
+        engine.videoParams = quick.copy(curve = VideoCurve.S_LOG3)
+        wait("comparison", 45_000) { levels.all.isNotEmpty() }
+        assertEquals(1f, levels.all.values.single() as Float, 0.12f)
+    }
+
     /** Another app, a call, the home button: what was filmed stays. */
     @Test
     fun leavingTheAppSavesTheRecording() {
-        begin(quick)
+        begin(quick.copy(bitrate = 3.0))
         engine.triggerCapture(CaptureMode.VIDEO)
         await("recording", 15_000, engine.video) { it.isRecording && !it.isBusy }
         frames(5)
@@ -228,6 +240,7 @@ class VideoRecordingInstrumentedTest {
         wait("file", 30_000) { saved.size == 1 }
         check(saved.single())
         // And photos work again afterwards
+        await("camera closed", 10_000, engine.status) { !it.isRunning }
         engine.handleModeChanged(CaptureMode.NORMAL)
         engine.start()
         await("camera", 25_000, engine.status) { it.isRunning }

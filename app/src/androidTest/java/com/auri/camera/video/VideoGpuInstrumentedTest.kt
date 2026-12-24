@@ -51,7 +51,7 @@ class VideoGpuInstrumentedTest {
         }
         for (source in LightSource.entries) for (curve in VideoCurve.entries.drop(1)) {
             val out = gpu.run {
-                uploadFloats(n, 1, data, Fmt.RGBA32F).use { i -> VideoRenderer.colour(this, i, source, curve).use { downloadFloats(it) } }
+                uploadFloats(n, 1, data, Fmt.RGBA32F).use { i -> VideoRenderer.colour(this, i, source, curve, if (source == LightSource.CARRIER) 2f else 1f).use { downloadFloats(it) } }
             }
             val m = (if (source == LightSource.HLG) Gamut.REC2020 else Gamut.REC709).matrixTo(curve.gamut)
             var worst = 0.0
@@ -59,7 +59,7 @@ class VideoGpuInstrumentedTest {
                 val light = DoubleArray(3) { c ->
                     val y = data[x * 4 + c].toDouble()
                     when (source) {
-                        LightSource.APPROXIMATE -> 2 * VideoCurve.STANDARD.decode(y)
+                        LightSource.APPROXIMATE -> VideoCurve.STANDARD.decode(y)
                         LightSource.CARRIER -> 2 * Carrier.decode(y)
                         LightSource.HLG -> VideoCurve.HLG.decode(y)
                     }
@@ -271,5 +271,63 @@ class VideoGpuInstrumentedTest {
                 }
             }
         }
+    }
+
+    /** Each frame has one colour, takes the GPU a while and gives its memory to the next one at once: none may show parts of another. */
+    @Test
+    fun framesAreNeitherUnfinishedNorOverwritten() {
+        val w = 720
+        val h = 1280
+        val n = 24
+        val plan = VideoPlan(null, 30, VideoCurve.STANDARD, null, VideoCodec.AVC, tenBit = false, maker = false, optical = false, margin = 0.0)
+        val file = MovieFile(context, 1, 0)
+        val encoder = VideoEncoder(plan, w, h, file)
+        encoder.start()
+        val shape = FrameShape(w, h, 900.0)
+        gpu.run {
+            val surface = EncoderSurface(gpu, encoder.surface, false)
+            uploadFloats(3, Bands.COUNT, Bands.texels(Bands.plain(0.0, w, h)), Fmt.RGBA32F).use { b ->
+                for (i in 0 until n) {
+                    val v = if (i % 2 == 0) 0.2f else 0.8f
+                    uploadFloats(w, h, FloatArray(w * h * 4) { if (it % 4 == 3) 1f else v }, Fmt.RGBA16F).use { p ->
+                        com.auri.camera.gpu.CiOps.gaussianBlur(this, p, 12f).use { surface.draw(it, b, shape, EncoderSurface.toUpright(0, false), i * 33_333_333L) }
+                    }
+                }
+            }
+            surface.close()
+        }
+        runBlocking { encoder.finish() }
+        encoder.release()
+        assertTrue(file.close(keep = true))
+        MediaMetadataRetriever().apply { setDataSource(context, file.uri) }.use { r ->
+            for (i in 0 until n) {
+                val c = r.getFrameAtIndex(i)!!
+                val seen = (0 until 12 * 20).map { Color.green(c.getPixel(it % 12 * (w / 12) + 30, it / 12 * (h / 20) + 30)) }
+                assertEquals("frame $i", (if (i % 2 == 0) 0.2f else 0.8f) * 255, seen.average().toFloat(), 14f)
+                assertTrue("frame $i from ${seen.min()} to ${seen.max()}", seen.max() - seen.min() < 14)
+            }
+        }
+    }
+
+    /** Asking the driver for the memory of a 4K frame again and again takes longer than all the work in it. */
+    @Test
+    fun a4KFrameUsesTheMemoryOfTheLastOne() {
+        val app = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val plan = VideoPlan(VideoSize.UHD, 30, VideoCurve.STANDARD, null, VideoCodec.HEVC, tenBit = false, maker = false, optical = false, margin = 0.06)
+        val renderer = VideoRenderer(gpu, com.auri.camera.engine.ImagePipeline.getInstance(app), plan, mirrored = false, sensorOrientation = 90, path = null, budget = 300_000_000)
+        val look = FrameLook(com.auri.camera.model.RenderParams(filterKey = "m9"), 100f, VideoParams(), 0)
+        try {
+            var before = 0L
+            repeat(8) { n ->
+                if (n == 4) before = gpu.pool.missCount
+                gpu.run {
+                    image(2160, 3840).use { f -> renderer.frame(this, f, FrameClock(n * 33_000_000L, 0, 0), FrameShape(2160, 3840, 2900.0), look).close() }
+                }
+            }
+            assertEquals("new textures in four frames", 0L, gpu.pool.missCount - before)
+        } finally {
+            renderer.close()
+        }
+        assertTrue("given back afterwards", gpu.pool.cachedBytes <= 64L * 1024 * 1024)
     }
 }

@@ -81,6 +81,9 @@ internal class SyncSlot(
         }
     }
 
+    /** The batch is still being put together: nobody can wait for it yet. */
+    val isOpen: Boolean get() = !completed && sync == 0L
+
     /** Destroys any live `GLsync` handle during producer context teardown. */
     fun destroyOnProducer() {
         synchronized(lock) {

@@ -82,17 +82,26 @@ class CameraTexture(
         System.arraycopy(stMatrix, 0, out, 0, 16)
     }
 
+    /** Takes the next frame in the order they came; `false` when none is waiting. On the GL thread. */
+    fun latch(): Boolean {
+        val before = surfaceTexture.timestamp
+        surfaceTexture.updateTexImage()
+        surfaceTexture.getTransformMatrix(stMatrix)
+        return surfaceTexture.timestamp != before
+    }
+
     /**
-     * Latches the latest frame via [SurfaceTexture.updateTexImage], applies
+     * Latches the next frame via [SurfaceTexture.updateTexImage], applies
      * [SurfaceTexture.getTransformMatrix], and renders it into an [Fmt.RGBA16F] (`linear = false`,
      * `row 0 = top`, `alpha = 1.0`) [GpuImage].
      *
      * @param width Target width in pixels.
      * @param height Target height in pixels.
+     * @param latch `false` draws the frame that the last [latch] took.
      * @param out Optional pre-allocated [Fmt.RGBA16F] destination; if `null`, a pooled image is
      * allocated and returned.
      */
-    fun acquireImage(width: Int, height: Int, out: GpuImage? = null): GpuImage {
+    fun acquireImage(width: Int, height: Int, out: GpuImage? = null, latch: Boolean = true): GpuImage {
         check(!closed.get()) { "CameraTexture has been closed" }
         require(width > 0 && height > 0) { "Invalid CameraTexture output size: ${width}x${height}" }
         if (out != null) {
@@ -102,8 +111,7 @@ class CameraTexture(
         }
 
         return context.runOnGlThread { gpu ->
-            surfaceTexture.updateTexImage()
-            surfaceTexture.getTransformMatrix(stMatrix)
+            if (latch) latch()
 
             val target = out ?: gpu.image(width, height, Fmt.RGBA16F, linear = false)
             if (context.supportsFloatColorBuffer) {

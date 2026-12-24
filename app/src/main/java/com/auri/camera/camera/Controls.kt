@@ -30,6 +30,8 @@ data class Controls(
     val zoom: Double = 1.0,
     val ev: Float = 0f,
     val exposure: Exposure? = null,
+    /** With [exposure]: time from one viewfinder frame to the next. */
+    val frameNs: Long = 33_333_333L,
     /** Index into `ManualCamParams.wbPresets`. */
     val wbPreset: Int = 0,
     val focus: Focus = Focus.Continuous,
@@ -98,6 +100,14 @@ data class Controls(
         return Rect(left, top, left + w, top + h)
     }
 
+    /** Log from an 8-bit picture: darker by what the colour shader makes brighter again. */
+    private val protects get() = if (video?.source == LightSource.CARRIER) VideoRenderer.PROTECT_EV else 0f
+    private fun steps(t: CameraTraits, ev: Float) = t.evRange.clamp((ev / t.evStep).roundToInt())
+
+    /** By how many stops the camera really exposes darker than asked: not at all with a chosen exposure, or at the end of its range. */
+    fun protection(t: CameraTraits): Float =
+        if (t.evStep <= 0 || exposure != null && t.info.hasManualSensor) 0f else (steps(t, ev) - steps(t, ev - protects)) * t.evStep.toFloat()
+
     private fun lightsTorch(t: CameraTraits) = torch || flash && usesTorch(PhoneQuirks.current, t.aeModes)
 
     private fun applyExposure(b: CaptureRequest.Builder, t: CameraTraits) {
@@ -107,15 +117,13 @@ data class Controls(
             b[CaptureRequest.CONTROL_AE_MODE] = CameraMetadata.CONTROL_AE_MODE_OFF
             b[CaptureRequest.SENSOR_EXPOSURE_TIME] = ns
             b[CaptureRequest.SENSOR_SENSITIVITY] = x.iso.roundToInt()
-            b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, video?.let { 1_000_000_000L / it.fps } ?: 33_333_333L)
+            b[CaptureRequest.SENSOR_FRAME_DURATION] = max(ns, video?.let { 1_000_000_000L / it.fps } ?: frameNs)
         } else {
             val fires = flash && !lightsTorch(t) && CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH in t.aeModes
             b[CaptureRequest.CONTROL_AE_MODE] = if (fires) CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH else CameraMetadata.CONTROL_AE_MODE_ON
             b[CaptureRequest.CONTROL_AE_LOCK] = aeLock && !flash
-            // Log from an 8-bit picture: darker by what the colour shader makes brighter again
-            val protect = if (video?.source == LightSource.CARRIER || video?.source == LightSource.APPROXIMATE) VideoRenderer.PROTECT_EV else 0f
-            if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = t.evRange.clamp(((ev - protect) / t.evStep).roundToInt())
-            (video?.let { t.fpsRange(it.fps) } ?: t.fpsRange)?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
+            if (t.evStep > 0) b[CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION] = steps(t, ev - protects)
+            (video?.let { t.fpsRange(it.fps) ?: if (it.fps > 30) android.util.Range(it.fps, it.fps) else null } ?: t.fpsRange)?.let { b[CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE] = it }
         }
         if (t.hasFlash) b[CaptureRequest.FLASH_MODE] = if (lightsTorch(t)) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
         if (t.aeRegions && !pointFocusOnly) regions(t)?.let { b[CaptureRequest.CONTROL_AE_REGIONS] = it }

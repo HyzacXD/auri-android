@@ -88,13 +88,19 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     private val hlg = Build.VERSION.SDK_INT >= 33 && CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT in capabilities &&
         chars[CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES]?.supportedProfiles?.contains(DynamicRangeProfiles.HLG10) == true
 
-    /** Sizes and rates come from the camera; whether an encoder keeps up is checked by [encodes]. */
-    fun videoOffer(encodes: (Int, Int, Int) -> Boolean): VideoOffer {
+    /**
+     * Sizes and rates come from the camera; whether an encoder keeps up is checked by [encodes]. Some makers do not tell other apps
+     * about 60 frames a second, so that is offered anyway until it was [refused]; [VideoStage] measures what really comes.
+     */
+    fun videoOffer(refused: (VideoSize, Int) -> Boolean, encodes: (Int, Int, Int) -> Boolean): VideoOffer {
         val sizes = LinkedHashMap<VideoSize, List<Int>>()
         for (s in VideoSize.entries) {
             val size = videoSize(s) ?: continue
             val shortest = map?.getOutputMinFrameDuration(SurfaceTexture::class.java, size) ?: 0L
-            val rates = RATES.filter { fps -> fpsRange(fps) != null && (shortest <= 0 || shortest <= 1.02e9 / fps) && encodes(size.width, size.height, fps) }
+            val rates = RATES.filter { fps ->
+                val told = fpsRange(fps) != null && (shortest <= 0 || shortest <= 1.02e9 / fps)
+                (told || fps > 30) && !(fps > 30 && refused(s, fps)) && encodes(size.width, size.height, fps)
+            }
             if (rates.isNotEmpty()) sizes[s] = rates
         }
         return VideoOffer(
@@ -102,6 +108,14 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
             makerSteady = Build.VERSION.SDK_INT >= 33 && CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION in modes(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
             optical = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes
         )
+    }
+
+    /** What the camera says about its speed, for the hardware report. */
+    fun speeds(): String = buildString {
+        append("ranges ${fpsRanges.joinToString(" ") { "${it.lower}-${it.upper}" }}")
+        for (s in VideoSize.entries) videoSize(s)?.let { append(" · ${s.label} every ${(map?.getOutputMinFrameDuration(SurfaceTexture::class.java, it) ?: 0L) / 100_000 / 10.0} ms") }
+        val fast = map?.highSpeedVideoSizes.orEmpty().filter { it.width >= 1920 }
+        if (fast.isNotEmpty()) append(" · high speed ${fast.joinToString(" ") { z -> "${z.width}x${z.height}@${map!!.getHighSpeedVideoFpsRangesFor(z).maxOf { it.upper }}" }}")
     }
 
     private fun videoSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)?.find { it.width == s.long && it.height == s.short }

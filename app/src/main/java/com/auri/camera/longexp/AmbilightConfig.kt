@@ -46,12 +46,13 @@ data class AmbilightConfig(
     }
 }
 
-/** Every frame of the viewfinder is used, so that no moment is missing; a new preview comes about three times a second. */
+/** Every frame of the viewfinder is used, so that no moment is missing; a new preview comes about three times a second, less often where it takes long. */
 class LongExposurePacer {
     private var lastPreview = Double.NEGATIVE_INFINITY
 
-    fun wantsPreview(seconds: Double): Boolean {
-        if (seconds - lastPreview < PREVIEW_INTERVAL) return false
+    /** [cost]: seconds the last preview took. */
+    fun wantsPreview(seconds: Double, cost: Double = 0.0): Boolean {
+        if (seconds - lastPreview < max(PREVIEW_INTERVAL, cost * 12)) return false
         lastPreview = seconds
         return true
     }

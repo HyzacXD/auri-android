@@ -44,6 +44,9 @@ interface Gpu {
      */
     fun downloadFloats(img: GpuImage): FloatArray
 
+    /** As [downloadFloats], but without waiting for the GPU now. */
+    fun downloadLater(img: GpuImage): Readback
+
     /**
      * Uploads a 3D color lookup table of dimension `size × size × size` into a `GL_TEXTURE_3D`
      * `RGBA16F` texture with hardware trilinear (`GL_LINEAR`) filtering and `GL_CLAMP_TO_EDGE`.
@@ -131,4 +134,9 @@ interface Gpu {
 
     /** Evicts idle pooled textures down to [targetBytes] (default `0`, releasing all idle textures). */
     fun trimPool(targetBytes: Long = 0L)
+}
+
+/** A picture on its way from the GPU, for the thread that asked for it. [take] waits for it if need be; both free its memory. */
+interface Readback : AutoCloseable {
+    fun take(): FloatArray
 }

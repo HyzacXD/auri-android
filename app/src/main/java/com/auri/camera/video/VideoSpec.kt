@@ -1,5 +1,6 @@
 package com.auri.camera.video
 
+import com.auri.camera.aperture.ApertureParams
 import kotlinx.serialization.Serializable
 import kotlin.math.max
 import kotlin.math.min
@@ -30,23 +31,30 @@ data class VideoParams(
     val codec: VideoCodec = VideoCodec.HEVC,
     val curve: VideoCurve = VideoCurve.STANDARD,
     val steadiness: Steadiness = Steadiness.STANDARD,
-    val denoise: VideoDenoise = VideoDenoise.LIGHT,
+    /** Times the bits a second that Auri finds right for size, speed and colour. */
+    val bitrate: Double = 1.0,
+    /** Off unless asked for: the phone cleans every frame already, and the time is better spent on steady frame rates. */
+    val denoise: VideoDenoise = VideoDenoise.OFF,
     /** Focus follows the tapped subject, or a face. */
     val tracking: Boolean = true,
     /** Shows log and HLG with normal contrast; the file stays as chosen. */
     val viewAssist: Boolean = true,
     val lowCut: Boolean = false,
-    val portrait: Boolean = false,
-    val bokeh: Boolean = true,
-    val fStop: Double = 2.8,
+    /** Simulated blur behind the subject, by f-stop. The focus goes with the subject, so none is stored. */
+    val aperture: ApertureParams = ApertureParams(fStop = 2.8),
     /** 0..1: how much of the look stays off the skin. */
-    val skinProtect: Double = 0.5,
+    val skinProtect: Double = 0.0,
     /** -1..1 */
     val skinWarmth: Double = 0.0,
-    val skinLight: Double = 0.15,
-    val surroundingsLight: Double = -0.1,
-    val surroundingsColour: Double = -0.15
-)
+    val skinLight: Double = 0.0,
+    val surroundingsLight: Double = 0.0,
+    val surroundingsColour: Double = 0.0
+) {
+    /** Skin and surroundings are graded apart. */
+    val grades get() = skinProtect != 0.0 || skinWarmth != 0.0 || skinLight != 0.0 || surroundingsLight != 0.0 || surroundingsColour != 0.0
+
+    fun withoutGrades() = copy(skinProtect = 0.0, skinWarmth = 0.0, skinLight = 0.0, surroundingsLight = 0.0, surroundingsColour = 0.0)
+}
 
 /** What a camera can record. */
 data class VideoOffer(
@@ -108,6 +116,8 @@ data class VideoPlan(
         }
 
         private const val LEAST_POINTS = 32
+        /** For [VideoParams.bitrate]. */
+        val BITRATES = 0.4..3.0
 
         /** Bits a second. Log keeps detail that a grade brings up later, so it gets more. */
         fun bitrate(width: Int, height: Int, fps: Int, codec: VideoCodec, curve: VideoCurve): Int {

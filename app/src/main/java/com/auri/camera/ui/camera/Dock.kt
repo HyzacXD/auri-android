@@ -290,6 +290,9 @@ private fun LookButton(vm: CameraViewModel) {
     }
 }
 
+/** Opens the rarer modes. */
+private const val PLUS = "+"
+
 @Composable
 private fun Tabs(vm: CameraViewModel, room: Dp) {
     val body by vm.settings.body.collectAsStateWithLifecycle()
@@ -298,10 +301,11 @@ private fun Tabs(vm: CameraViewModel, room: Dp) {
     val pad = if (room < 350.dp) 4.dp else if (room < 390.dp) 7.dp else 9.dp
     Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 4.dp), Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         val tab = @Composable { text: String, on: Boolean, action: () -> Unit ->
+            val plus = text == PLUS
             Text(
-                text, Modifier.semantics { selected = on; role = Role.Tab }.clip(CircleShape).background(if (on) Color(0.157f, 0.157f, 0.18f) else Color.Transparent)
+                text, Modifier.semantics { selected = on; role = Role.Tab; if (plus) contentDescription = "More modes" }.clip(CircleShape).background(if (on) Color(0.157f, 0.157f, 0.18f) else Color.Transparent)
                     .border(1.1.dp, if (on) white(0.4f) else Color.Transparent, CircleShape).tap(onClick = action).padding(horizontal = pad, vertical = 8.dp),
-                white(if (on) 1f else 0.66f), if (room < 390.dp) 10.5.sp else 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                white(if (on) 1f else 0.66f), if (plus) 17.sp else if (room < 390.dp) 10.5.sp else 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1, softWrap = false, lineHeight = 14.sp, textAlign = TextAlign.Center
             )
         }
@@ -311,7 +315,7 @@ private fun Tabs(vm: CameraViewModel, room: Dp) {
         tab("HQ", ScreenRules.isHq(m), vm::selectHq)
         tab("NIGHT", m == CaptureMode.NIGHT) { vm.selectTab(CaptureMode.NIGHT) }
         tab("LONG EXP", m == CaptureMode.LONG_EXP) { vm.selectTab(CaptureMode.LONG_EXP) }
-        tab("MORE ▾", vm.sheet == CameraViewModel.Sheet.MORE || m == CaptureMode.DOUBLE_EXP || m == CaptureMode.FAST) { vm.toggle(CameraViewModel.Sheet.MORE) }
+        tab(PLUS, vm.sheet == CameraViewModel.Sheet.MORE || m == CaptureMode.DOUBLE_EXP || m == CaptureMode.FAST) { vm.toggle(CameraViewModel.Sheet.MORE) }
     }
 }
 
