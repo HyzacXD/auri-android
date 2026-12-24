@@ -80,4 +80,55 @@ class VideoRulesTest {
         assertTrue(rate(1920, 1080, 30, VideoCodec.AVC) > rate(1920, 1080, 30))
         assertTrue(rate(1920, 1080, 30, c = VideoCurve.S_LOG3) > rate(1920, 1080, 30))
     }
+
+    @Test
+    fun theFullSensorIsUsedWhereItIsFastEnough() {
+        val o = full.copy(whole = mapOf(VideoSize.HD to listOf(24, 30), VideoSize.UHD to listOf(24)))
+        fun plan(shape: VideoShape, size: VideoSize, fps: Int) = VideoPlan.of(VideoParams(size, fps, shape), o, true)
+        assertTrue(plan(VideoShape.SENSOR, VideoSize.HD, 30).let { it.whole && !it.maker && it.ownSteady })
+        assertTrue(plan(VideoShape.SQUARE, VideoSize.UHD, 24).whole)
+        assertFalse("too slow", plan(VideoShape.SENSOR, VideoSize.UHD, 30).whole)
+        assertTrue("60 is cut from 16:9", plan(VideoShape.POST, VideoSize.HD, 60).let { !it.whole && it.fps == 60 })
+        for (s in listOf(VideoShape.WIDE, VideoShape.SCOPE, VideoShape.XPAN)) assertFalse(plan(s, VideoSize.HD, 30).whole)
+        assertEquals(listOf(24, 25, 30, 60), o.rates(VideoSize.HD, VideoShape.SENSOR))
+    }
+
+    @Test
+    fun filmsAreCutWithoutChangingPixels() {
+        val wide = Pixels(3840, 2160)
+        val whole = Pixels(4096, 3072)
+        fun film(from: Pixels, s: VideoShape, off: Double = 0.01, ok: (Pixels) -> Boolean = { true }) = VideoCut.of(from, s, ok).also {
+            assertEquals("$s", s.ratio, it.film.long.toDouble() / it.film.short, s.ratio * off)
+            assertTrue("$s in even places", (it.stream.long - it.part.long) % 2 == 0 && (it.stream.short - it.part.short) % 2 == 0)
+            assertTrue("$s fits", it.part.long <= from.long && it.part.short <= from.short)
+        }
+        assertEquals(wide, film(wide, VideoShape.WIDE).film)
+        assertEquals(Pixels(1920, 1080), film(Pixels(1920, 1080), VideoShape.WIDE).film)
+        assertEquals(whole, film(whole, VideoShape.SENSOR).film)
+        assertEquals(Pixels(3840, 1606), film(wide, VideoShape.SCOPE).film)
+        assertEquals(Pixels(3840, 1418), film(wide, VideoShape.XPAN).film)
+        assertEquals(Pixels(1350, 1080), film(Pixels(1920, 1080), VideoShape.POST).film)
+        assertEquals(Pixels(3072, 3072), film(whole, VideoShape.SQUARE).film)
+        for (from in listOf(wide, whole, Pixels(4080, 3060), Pixels(1920, 1440), Pixels(1280, 720), Pixels(640, 480))) for (s in VideoShape.entries) {
+            film(from, s)
+            // Steps of 16 cannot meet every shape in a small picture
+            val coarse = film(from, s, 0.04) { it.long % 16 == 0 && it.short % 16 == 0 }.film
+            assertTrue("$from $s $coarse", coarse.long % 16 == 0 && coarse.short % 16 == 0)
+            // An encoder that ends at 4K or 1080p: the whole part in fewer pixels
+            val most = if (from.long > 2_000) 3840 * 2160 else 1920 * 1080
+            val c = film(from, s, 0.04) { it.long * it.short <= most }
+            assertTrue("$from $s ${c.film}", c.film.long * c.film.short in most / 3..most || from.long < 1_500)
+        }
+    }
+
+    @Test
+    fun pointsOfTheFilmAreFoundInTheFrame() {
+        val p = VideoPlan.of(VideoParams(shape = VideoShape.SQUARE, steadiness = Steadiness.ACTIVE), full, true).copy(cut = VideoCut.of(Pixels(1920, 1080), VideoShape.SQUARE) { true })
+        val (u, v) = p.kept(sideways = true)
+        assertEquals(1f, u, 1e-6f)
+        assertEquals(1080f / 1920, v, 1e-6f)
+        assertEquals(v to u, p.kept(sideways = false))
+        assertEquals("the upper edge of the film", 0.1f + 0.8f * (1 - v) / 2, p.inFrame(0f, v), 1e-5f)
+        for (x in listOf(0f, 0.3f, 1f)) assertEquals(x, p.inView(p.inFrame(x, v), v), 1e-5f)
+    }
 }

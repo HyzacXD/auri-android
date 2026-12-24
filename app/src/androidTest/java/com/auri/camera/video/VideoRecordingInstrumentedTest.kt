@@ -54,6 +54,7 @@ class VideoRecordingInstrumentedTest {
         activity = ActivityScenario.launch(ComponentActivity::class.java)
         val prefs = context.getSharedPreferences("video_test", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
+        context.getSharedPreferences("video_cleaning", Context.MODE_PRIVATE).edit().clear().commit()
         appLibrary = LibraryStore.swapForTest(null)
         engine = CameraEngine(context, AppSettings(prefs))
         engine.renderParams = RenderParams()
@@ -249,5 +250,110 @@ class VideoRecordingInstrumentedTest {
         frames(3)
         engine.triggerCapture(CaptureMode.NORMAL)
         await("photo", 60_000, engine.lastPhoto) { it !== last }
+    }
+
+    /** The file, the photo beside it and the places for the focus all have the chosen shape. */
+    @Test
+    fun filmsHaveTheChosenShape() {
+        for (shape in listOf(VideoShape.SENSOR, VideoShape.SCOPE, VideoShape.SQUARE)) {
+            begin(quick.copy(shape = shape, tracking = shape == VideoShape.SQUARE))
+            await("$shape", 25_000, engine.video) { it.plan?.shape == shape }
+            frames(4)
+            val plan = engine.video.value.plan!!
+            Log.i("AuriVideoTest", "$shape: $plan")
+            val before = engine.lastPhoto.value
+            val v = record(1_500) {
+                engine.photoFromVideo()
+                wait("photo") { engine.lastPhoto.value !== before }
+                if (shape == VideoShape.SQUARE) {
+                    engine.follow(500f, 150f, 1_000f, 1_000f)
+                    val s = await("subject", 20_000, engine.video) { it.subject?.chosen == true }.subject!!
+                    assertTrue("where it was tapped: $s", s.box.contains(0.5f, 0.15f))
+                }
+            }
+            val f = check(v).single { it.mime.startsWith("video/") }.format
+            val w = f.getInteger(MediaFormat.KEY_WIDTH)
+            val h = f.getInteger(MediaFormat.KEY_HEIGHT)
+            assertEquals("$shape: $w x $h", shape.ratio, w.toDouble() / h, shape.ratio * 0.015)
+            assertEquals(plan.cut!!.film, Pixels(w, h))
+            val p = engine.lastPhoto.value!!.picture
+            assertEquals("photo", shape.ratio, p.height.toDouble() / p.width, shape.ratio * 0.015)
+        }
+    }
+
+    /** The clean copy takes the place and the name of the recording, sound included; a new recording goes first. */
+    @Test
+    fun noiseIsReducedAfterwards() {
+        val results = Collections.synchronizedList(ArrayList<Cleaned>())
+        scope.launch { engine.cleaner.results.collect { results += it } }
+        begin(quick.copy(denoise = VideoDenoise.LIGHT))
+        val first = record(3_000)
+        val before = check(first)
+        await("work", 10_000, engine.cleaner.state) { it != null }
+        val second = record(1_500)
+        wait("clean videos", 90_000) { results.size == 2 }
+        await("rest", 5_000, engine.cleaner.state) { it == null }
+        assertTrue("${results.map { it.note }}", results.all { it.uri != null })
+        for ((v, r) in listOf(first, second).zip(results)) {
+            val names = context.contentResolver.query(r.uri!!, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)!!.use { it.moveToFirst(); it.getString(0) }
+            assertEquals(v.name, names)
+            assertEquals("the noisy one is gone", 0, context.contentResolver.query(v.uri, null, null, null, null)?.use { it.count } ?: 0)
+        }
+        val after = check(SavedVideo(results[0].uri!!, first.name, first.seconds, first.frames))
+        for (kind in listOf("video/", "audio/")) {
+            val a = before.single { it.mime.startsWith(kind) }
+            val b = after.single { it.mime.startsWith(kind) }
+            assertEquals("$kind samples", a.times.size, b.times.size)
+            assertTrue("$kind times", a.times.zip(b.times).all { (x, y) -> kotlin.math.abs(x - y) < 1_500 })
+        }
+    }
+
+    /** Every way to look at a log film, and the files for editors. */
+    @Test
+    fun logCanBeSeenThroughLuts() {
+        val folder = java.io.File(context.cacheDir, "lut_test").apply { mkdirs() }
+        // Turns everything green, whatever it is
+        val file = java.io.File(folder, "All green.cube").apply { writeText("LUT_3D_SIZE 2\n" + "0.0 0.8 0.0\n".repeat(8)) }
+        val bad = java.io.File(folder, "bad.cube").apply { writeText("hello") }
+        val own = ViewLuts.add(context, android.net.Uri.fromFile(file))
+        try {
+            assertEquals(true, try { ViewLuts.add(context, android.net.Uri.fromFile(bad)); false } catch (e: java.io.IOException) { true })
+            assertTrue(ViewLuts.all(context).contains(own))
+            begin(quick.copy(curve = VideoCurve.S_LOG3))
+            for (view in listOf(ViewLuts.STRONG, ViewLuts.LOOK, own.id, ViewLuts.OWN + "gone.cube", ViewLuts.NEUTRAL)) {
+                engine.videoParams = quick.copy(curve = VideoCurve.S_LOG3, view = view)
+                frames(3)
+                assertEquals("$view: $toasts", null, engine.status.value.problem)
+            }
+            engine.videoParams = quick.copy(curve = VideoCurve.S_LOG3, view = own.id)
+            check(record(1_500))
+            val made = GpuContext.preview.run { ViewLuts.load(context, own.id)!!.uploadLut3D(this).use { it.size } }
+            assertEquals(2, made)
+            repeat(2) { ViewLuts.export(context, VideoCurve.S_LOG3) }
+            val names = context.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?", arrayOf(context.packageName), null)!!
+                .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() }
+            assertEquals("once each", listOf("Auri S-LOG3 to Rec709 Contrast.cube", "Auri S-LOG3 to Rec709 Neutral.cube"), names.sorted())
+        } finally {
+            ViewLuts.remove(context, own.id)
+            folder.deleteRecursively()
+            context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?", arrayOf(context.packageName))
+        }
+        assertTrue(ViewLuts.all(context).none { it.id == own.id })
+    }
+
+    /** The emulator's front camera has a 4:3 picture that is as fast as the wide one. */
+    @Test
+    fun theWholeSensorIsFilmed() {
+        begin(quick.copy(shape = VideoShape.SENSOR))
+        engine.toggleFrontBack()
+        await("front camera", 25_000, engine.status) { it.isFront && it.isRunning }
+        val plan = await("4:3 of the sensor", 15_000, engine.video) { it.plan?.whole == true }.plan!!
+        assertEquals(Pixels(1920, 1440), plan.cut!!.stream)
+        assertEquals("nothing is cut off", plan.cut!!.stream, plan.cut!!.part)
+        frames(3)
+        val f = check(record(2_000)).single { it.mime.startsWith("video/") }.format
+        assertEquals(plan.cut!!.film, Pixels(f.getInteger(MediaFormat.KEY_WIDTH), f.getInteger(MediaFormat.KEY_HEIGHT)))
+        engine.videoParams = quick.copy(shape = VideoShape.POST)
+        assertEquals(Pixels(1800, 1440), await("4:5", 15_000, engine.video) { it.plan?.shape == VideoShape.POST }.plan!!.cut!!.part)
     }
 }

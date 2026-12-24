@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -77,13 +76,13 @@ fun CameraScreen(vm: CameraViewModel) {
 private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), Alignment.TopCenter) {
     val ask = rememberCameraPermission(vm)
     val chosen by vm.settings.body.collectAsStateWithLifecycle()
-    val body = if (vm.isVideo) CaptureBody.RATIO_169 else chosen
+    val film by vm.videoSettings.params.collectAsStateWithLifecycle()
     AskForMicrophone(vm)
     val cutout = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val bottom = maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), 10.dp)
     val top = maxOf(cutout, 12.dp) + 4.dp
     val stage = maxOf(180.dp, maxHeight - top - 52.dp - DOCK_HEIGHT - bottom)
-    val (w, h) = ScreenRules.viewfinder(body, maxWidth.value, stage.value)
+    val (w, h) = if (vm.isVideo) ScreenRules.viewfinder(film.shape, maxWidth.value, stage.value) else ScreenRules.viewfinder(chosen, maxWidth.value, stage.value)
     val full = maxWidth
     val screen = maxHeight
     val toured by vm.settings.hasCompletedTour.collectAsStateWithLifecycle()

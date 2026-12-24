@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- Noise reduction of a video goes on when the app is left -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
 
     <!-- Only for the update folder: a small file from GitHub, and a new version if the user wants it. Nothing else in the app may go online. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -98,6 +101,11 @@
             android:name=".camera.PhotoQueueService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <service
+            android:name=".video.CleaningService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync" />
 
         <service
             android:name=".ml.npu.NpuTrialService"

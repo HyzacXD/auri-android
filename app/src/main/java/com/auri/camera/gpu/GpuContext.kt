@@ -111,7 +111,9 @@ internal object EglDisplayHolder {
  */
 class GpuContext(
     val name: String,
-    share: GpuContext? = null
+    share: GpuContext? = null,
+    /** For work that nobody waits for: the viewfinder goes first, where the driver knows such a thing. */
+    private val lowPriority: Boolean = false
 ) : AutoCloseable {
 
     private val queue = LinkedBlockingQueue<() -> Unit>()
@@ -411,6 +413,8 @@ class GpuContext(
         val attribs31 = intArrayOf(
             EGL_CONTEXT_MAJOR_VERSION_KHR, 3,
             EGL_CONTEXT_MINOR_VERSION_KHR, 1,
+            *if (lowPriority && EGL14.eglQueryString(eglDisplay, EGL14.EGL_EXTENSIONS).orEmpty().contains("EGL_IMG_context_priority")) intArrayOf(EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_LOW_IMG)
+            else intArrayOf(),
             EGL14.EGL_NONE
         )
         var ctx = EGL14.eglCreateContext(eglDisplay, eglConfig, shareContext, attribs31, 0)
@@ -1139,6 +1143,8 @@ class GpuContext(
     companion object {
         private const val EGL_CONTEXT_MAJOR_VERSION_KHR = 0x3098
         private const val EGL_CONTEXT_MINOR_VERSION_KHR = 0x30FB
+        private const val EGL_CONTEXT_PRIORITY_LEVEL_IMG = 0x3100
+        private const val EGL_CONTEXT_PRIORITY_LOW_IMG = 0x3103
         private const val MAX_RETAINED_READBACK_SSBO_BYTES = 16 * 1024 * 1024
 
         private const val ALL_MEMORY_BARRIER_BITS =

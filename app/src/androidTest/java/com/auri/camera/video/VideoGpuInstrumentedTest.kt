@@ -80,6 +80,12 @@ class VideoGpuInstrumentedTest {
         val y = FloatArray(4) { VideoCurve.HLG.encode(0.18).toFloat() }
         val out = gpu.run { uploadFloats(1, 1, y, Fmt.RGBA32F).use { i -> VideoRenderer.colour(this, i, LightSource.HLG, null).use { downloadFloats(it) } } }
         for (c in 0..2) assertEquals(grey, out[c], 0.01f)
+        // The shader and the exported LUTs show the same
+        for (contrast in ViewContrast.entries) for (light in listOf(0.01, 0.05, 0.18, 0.6, 2.0)) {
+            val signal = FloatArray(4) { VideoCurve.HLG.encode(light).toFloat() }
+            val seen = gpu.run { uploadFloats(1, 1, signal, Fmt.RGBA32F).use { i -> VideoRenderer.colour(this, i, LightSource.HLG, null, 1f, contrast).use { downloadFloats(it) } } }
+            assertEquals("$contrast $light", contrast.encode(light).toFloat(), seen[1], 0.004f)
+        }
     }
 
     private val w = 480
@@ -314,7 +320,7 @@ class VideoGpuInstrumentedTest {
     fun a4KFrameUsesTheMemoryOfTheLastOne() {
         val app = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
         val plan = VideoPlan(VideoSize.UHD, 30, VideoCurve.STANDARD, null, VideoCodec.HEVC, tenBit = false, maker = false, optical = false, margin = 0.06)
-        val renderer = VideoRenderer(gpu, com.auri.camera.engine.ImagePipeline.getInstance(app), plan, mirrored = false, sensorOrientation = 90, path = null, budget = 300_000_000)
+        val renderer = VideoRenderer(context, gpu, com.auri.camera.engine.ImagePipeline.getInstance(app), plan, mirrored = false, sensorOrientation = 90, path = null, budget = 300_000_000)
         val look = FrameLook(com.auri.camera.model.RenderParams(filterKey = "m9"), 100f, VideoParams(), 0)
         try {
             var before = 0L
@@ -329,5 +335,129 @@ class VideoGpuInstrumentedTest {
             renderer.close()
         }
         assertTrue("given back afterwards", gpu.pool.cachedBytes <= 64L * 1024 * 1024)
+    }
+
+    /** From a frame with a ring of another colour around the part that belongs to the film: nothing of the ring, and nothing missing. */
+    @Test
+    fun aCutFilmHasNothingOfTheRest() {
+        for (shapeOfFilm in listOf(VideoShape.SQUARE, VideoShape.XPAN)) {
+            val cut = VideoCut.of(Pixels(1280, 960), shapeOfFilm) { VideoEncoder.encodes(VideoCodec.AVC, it.long, it.short, 30) }
+            val plan = VideoPlan(null, 30, VideoCurve.STANDARD, null, VideoCodec.AVC, tenBit = false, maker = false, optical = false, margin = 0.0, shape = shapeOfFilm, whole = true, cut = cut)
+            val file = MovieFile(context, 1, 90)
+            val encoder = VideoEncoder(plan, cut.film.long, cut.film.short, file)
+            encoder.start()
+            val w = 960
+            val h = 1280
+            val (keepX, keepY) = plan.kept(sideways = true)
+            val x0 = (w * (1 - keepX) / 2).toInt()
+            val y0 = (h * (1 - keepY) / 2).toInt()
+            // Red outside, green in a frame of 24 pixels just inside, blue in the middle
+            val picture = FloatArray(w * h * 4) { i ->
+                val inside = minOf(i / 4 % w - x0, w - x0 - 1 - i / 4 % w, i / 4 / w - y0, h - y0 - 1 - i / 4 / w)
+                val c = if (inside < 0) 0 else if (inside < 24) 1 else 2
+                if (i % 4 == 3) 1f else if (i % 4 == c) 0.8f else 0.1f
+            }
+            gpu.run {
+                val surface = EncoderSurface(gpu, encoder.surface, false)
+                uploadFloats(w, h, picture, Fmt.RGBA16F).use { p ->
+                    uploadFloats(3, Bands.COUNT, Bands.texels(Bands.plain(0.0, w, h)), Fmt.RGBA32F).use { b ->
+                        for (i in 0 until 10) surface.draw(p, b, FrameShape(w, h, 900.0), EncoderSurface.toUpright(90, false, cut), i * 33_333_333L)
+                    }
+                }
+                surface.close()
+            }
+            runBlocking { encoder.finish() }
+            encoder.release()
+            assertTrue(file.close(keep = true))
+            MediaMetadataRetriever().apply { setDataSource(context, file.uri) }.use { r ->
+                val b = r.getFrameAtTime(100_000)!!
+                assertEquals("$shapeOfFilm", cut.film.short to cut.film.long, b.width to b.height)
+                fun main(x: Int, y: Int) = b.getPixel(x, y).let { c -> listOf(Color.red(c), Color.green(c), Color.blue(c)) }.let { it.indexOf(it.max()) }
+                for ((x, y) in listOf(8 to b.height / 2, b.width - 9 to b.height / 2, b.width / 2 to 8, b.width / 2 to b.height - 9)) assertEquals("$shapeOfFilm edge $x $y", 1, main(x, y))
+                for ((x, y) in listOf(40 to b.height / 2, b.width / 2 to b.height - 41)) assertEquals("$shapeOfFilm inside $x $y", 2, main(x, y))
+            }
+        }
+    }
+
+    /** After the recording the later frames are there too: less noise than from the past alone, above all where something was just uncovered. */
+    @Test
+    fun laterFramesHelp() {
+        val random = Random(5)
+        val all = (0 until 22).map { frame(it, 0.03, random) }
+        val now = 18
+        val before = VideoDenoiser()
+        val after = VideoDenoiser()
+        val (past, both) = gpu.run {
+            for (t in 0..now) uploadFloats(w, h, all[t].noisy, Fmt.RGBA16F).use { before.next(this, it, 10) }
+            val past = uploadFloats(w, h, all[now].noisy, Fmt.RGBA16F).use { downloadFloats(VideoDenoiser().use { d -> for (t in 0..now) uploadFloats(w, h, all[t].noisy, Fmt.RGBA16F).use { i -> d.next(this, i, 10) }; com.auri.camera.gpu.CiOps.copy(this, d.next(this, it, 10)) }) }
+            after.restart(before)
+            for (t in all.lastIndex downTo now + 1) uploadFloats(w, h, all[t].noisy, Fmt.RGBA16F).use { after.next(this, it, 10) }
+            past to before.join(this, after).use { downloadFloats(it) }
+        }
+        gpu.run {
+            before.close()
+            after.close()
+        }
+        val cx = 60 + 9.0 * now
+        fun still(x: Int, y: Int) = hypot(x - cx, y - 130.0) > 60 && !(abs(y - 130) < 40 && x < cx)
+        fun trail(x: Int, y: Int) = abs(y - 130) < 32 && x < cx - 34 && x > cx - 90
+        val clean = all[now].clean
+        val noise = error(all[now].noisy, clean) { _, _ -> true }
+        val s = error(past, clean, ::still) to error(both, clean, ::still)
+        val t = error(past, clean, ::trail) to error(both, clean, ::trail)
+        Log.i("AuriVideoTest", "noise $noise; still: past ${s.first}, both ${s.second}; uncovered: past ${t.first}, both ${t.second}")
+        assertTrue("still $s", s.second < s.first * 0.95)
+        assertTrue("uncovered $t", t.second < t.first * 0.9)
+    }
+
+    /** A noisy film becomes a clean one of the same size, length and place of every pixel, and the first stays as it was. */
+    @Test
+    fun aFinishedFilmIsCleaned() {
+        val random = Random(9)
+        val n = 24
+        val plan = VideoPlan(null, 30, VideoCurve.STANDARD, null, VideoCodec.AVC, tenBit = false, maker = false, optical = false, margin = 0.0)
+        val file = MovieFile(context, 1, 90)
+        val encoder = VideoEncoder(plan, w, h, file, 3.0)
+        encoder.start()
+        val all = (0 until n).map { frame(it, 0.04, random) }
+        gpu.run {
+            val surface = EncoderSurface(gpu, encoder.surface, false)
+            uploadFloats(3, Bands.COUNT, Bands.texels(Bands.plain(0.0, w, h)), Fmt.RGBA32F).use { b ->
+                for (i in 0 until n) uploadFloats(w, h, all[i].noisy, Fmt.RGBA16F).use { surface.draw(it, b, FrameShape(w, h, 400.0), EncoderSurface.toUpright(0, false), 500_000_000L + i * 33_333_333L) }
+            }
+            surface.close()
+        }
+        runBlocking { encoder.finish() }
+        encoder.release()
+        assertTrue(file.close(keep = true))
+        val own = GpuContext("cleaning", lowPriority = true)
+        val seen = ArrayList<Float>()
+        val clean = try {
+            runBlocking { CleaningPass(context, own, file.uri, VideoDenoise.STRONG, plan, 3.0, ahead = 3, pace = { }) { seen += it }.run() }
+        } finally {
+            own.close()
+        }
+        assertEquals("told of every frame", n, seen.size)
+        MediaMetadataRetriever().apply { setDataSource(context, file.uri) }.use { a ->
+            MediaMetadataRetriever().apply { setDataSource(context, clean) }.use { b ->
+                for (key in listOf(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION, MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT, MediaMetadataRetriever.METADATA_KEY_DURATION, MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH))
+                    assertEquals("$key", a.extractMetadata(key), b.extractMetadata(key))
+                val ratios = ArrayList<Double>()
+                for (i in listOf(0, 12, n - 1)) {
+                    // Players turn it by 90 degrees
+                    fun errorOf(r: MediaMetadataRetriever): Double {
+                        val p = r.getFrameAtIndex(i)!!
+                        assertEquals(h to w, p.width to p.height)
+                        val px = FloatArray(w * h * 4) { k -> Color.green(p.getPixel(h - 1 - k / 4 / w, k / 4 % w)) / 255f }
+                        return error(px, all[i].clean) { _, _ -> true }
+                    }
+                    val x = errorOf(a)
+                    val y = errorOf(b)
+                    Log.i("AuriVideoTest", "film frame $i: noise $x -> $y")
+                    ratios += y / x
+                }
+                assertTrue("$ratios", ratios[0] < 0.75 && ratios[1] < 0.55 && ratios[2] < 0.75)
+            }
+        }
     }
 }

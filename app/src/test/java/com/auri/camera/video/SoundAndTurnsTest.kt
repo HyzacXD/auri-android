@@ -72,4 +72,18 @@ class SoundAndTurnsTest {
             assertEquals("$orientation $mirrored", y, m[1] * u + m[4] * v + m[7], 1e-5f)
         }
     }
+
+    /** The corners of a cut film are those of the middle part of the upright frame. */
+    @Test
+    fun aCutFilmShowsTheMiddle() {
+        val cut = VideoCut.of(Pixels(1920, 1080), VideoShape.SQUARE) { true }
+        for (orientation in listOf(0, 90, 180, 270)) for (mirrored in listOf(false, true)) {
+            val whole = EncoderSurface.toUpright(orientation, mirrored)
+            val m = EncoderSurface.toUpright(orientation, mirrored, cut)
+            for ((u, v) in listOf(0f to 0f, 1f to 0f, 0.3f to 0.8f)) {
+                val a = 0.5f + (u - 0.5f) * cut.keepLong
+                for (k in 0..1) assertEquals("$orientation $mirrored", whole[k] * a + whole[3 + k] * v + whole[6 + k], m[k] * u + m[3 + k] * v + m[6 + k], 1e-5f)
+            }
+        }
+    }
 }

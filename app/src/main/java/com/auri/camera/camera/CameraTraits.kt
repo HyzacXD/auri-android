@@ -15,6 +15,7 @@ import android.util.Range
 import android.util.Size
 import com.auri.camera.model.ExifMetadata
 import com.auri.camera.raw.RawRect
+import com.auri.camera.video.Pixels
 import com.auri.camera.video.VideoOffer
 import com.auri.camera.video.VideoSize
 import kotlin.math.abs
@@ -91,20 +92,20 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     /**
      * Sizes and rates come from the camera; whether an encoder keeps up is checked by [encodes]. Some makers do not tell other apps
      * about 60 frames a second, so that is offered anyway until it was [refused]; [VideoStage] measures what really comes.
+     * The whole sensor is offered only as fast as told: a cut from 16:9 can stand in. [wholeUpTo]: the largest size for it.
      */
-    fun videoOffer(refused: (VideoSize, Int) -> Boolean, encodes: (Int, Int, Int) -> Boolean): VideoOffer {
-        val sizes = LinkedHashMap<VideoSize, List<Int>>()
-        for (s in VideoSize.entries) {
-            val size = videoSize(s) ?: continue
+    fun videoOffer(refused: (VideoSize, Int, whole: Boolean) -> Boolean, wholeUpTo: VideoSize, encodes: (Pixels, Int) -> Boolean): VideoOffer {
+        fun rates(s: VideoSize, whole: Boolean): List<Int> {
+            val size = (if (whole) wholeSize(s) else videoSize(s)) ?: return emptyList()
             val shortest = map?.getOutputMinFrameDuration(SurfaceTexture::class.java, size) ?: 0L
-            val rates = RATES.filter { fps ->
+            return RATES.filter { fps ->
                 val told = fpsRange(fps) != null && (shortest <= 0 || shortest <= 1.02e9 / fps)
-                (told || fps > 30) && !(fps > 30 && refused(s, fps)) && encodes(size.width, size.height, fps)
+                (told || fps > 30 && !whole) && !((fps > 30 || whole) && refused(s, fps, whole)) && encodes(Pixels(size.width, size.height), fps)
             }
-            if (rates.isNotEmpty()) sizes[s] = rates
         }
+        fun all(whole: Boolean) = VideoSize.entries.filter { !whole || it <= wholeUpTo }.associateWith { rates(it, whole) }.filterValues { it.isNotEmpty() }
         return VideoOffer(
-            sizes, hlg, curvePoints,
+            all(false), all(true), hlg, curvePoints,
             makerSteady = Build.VERSION.SDK_INT >= 33 && CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION in modes(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES),
             optical = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes
         )
@@ -114,14 +115,20 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     fun speeds(): String = buildString {
         append("ranges ${fpsRanges.joinToString(" ") { "${it.lower}-${it.upper}" }}")
         for (s in VideoSize.entries) videoSize(s)?.let { append(" · ${s.label} every ${(map?.getOutputMinFrameDuration(SurfaceTexture::class.java, it) ?: 0L) / 100_000 / 10.0} ms") }
+        for (s in VideoSize.entries) wholeSize(s)?.let { append(" · ${it.width}x${it.height} every ${(map?.getOutputMinFrameDuration(SurfaceTexture::class.java, it) ?: 0L) / 100_000 / 10.0} ms") }
         val fast = map?.highSpeedVideoSizes.orEmpty().filter { it.width >= 1920 }
         if (fast.isNotEmpty()) append(" · high speed ${fast.joinToString(" ") { z -> "${z.width}x${z.height}@${map!!.getHighSpeedVideoFpsRangesFor(z).maxOf { it.upper }}" }}")
     }
 
     private fun videoSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)?.find { it.width == s.long && it.height == s.short }
 
+    /** The sensor's own shape, about as wide as [s]. */
+    private fun wholeSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)
+        ?.filter { it.width in (if (s == VideoSize.UHD) 3200..4160 else 1440..2100) && abs(it.width * 3.0 / it.height / 4 - 1) < 0.01 && it.width % 2 == 0 && it.height % 2 == 0 }
+        ?.minByOrNull { abs(it.width - s.long) }
+
     /** The stream for video of [s]; without one, the largest wide picture the camera has. */
-    fun videoStream(s: VideoSize?): Size = s?.let(::videoSize)
+    fun videoStream(s: VideoSize?, whole: Boolean = false): Size = (if (whole) s?.let(::wholeSize) else null) ?: s?.let(::videoSize)
         ?: map?.getOutputSizes(SurfaceTexture::class.java)?.filter { it.width <= 1920 && abs(it.width * 9.0 / it.height / 16 - 1) < 0.02 }?.maxByOrNull { it.width }
         ?: previewSize(1920)
 

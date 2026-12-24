@@ -20,10 +20,10 @@ import java.util.Locale
  * An MP4 file in Movies/Auri that other apps see only when it is finished. Picture and sound arrive from their own threads;
  * the file begins when both have told their format, and keeps what comes before that.
  */
-internal class MovieFile(private val context: Context, private val tracks: Int, rotation: Int) {
+internal class MovieFile(private val context: Context, private val tracks: Int, rotation: Int, begin: String = "AURI") {
     private class Waiting(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
 
-    val name = "AURI_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".mp4"
+    val name = "${begin}_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".mp4"
     val uri: Uri
     private val file: ParcelFileDescriptor
     private val muxer: MediaMuxer
@@ -33,6 +33,10 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
     private val waiting = ArrayList<Waiting>()
     private val last = LongArray(4) { Long.MIN_VALUE }
     private var written = 0
+    private var pictureTrack = -1
+    /** Frames of the film so far. */
+    var pictures = 0
+        private set
 
     @Volatile
     var bytes = 0L
@@ -70,6 +74,7 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
     fun add(format: MediaFormat): Int {
         if (closed || started) return -1
         val track = muxer.addTrack(format)
+        if (format.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) pictureTrack = track
         if (++known == tracks) begin()
         return track
     }
@@ -98,12 +103,16 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
         last[track] = info.presentationTimeUs
         muxer.writeSampleData(track, data, info)
         written++
+        if (track == pictureTrack) pictures++
         bytes += info.size
     }
 
-    /** Finishes the file and shows it to other apps. `false`: nothing usable was recorded and the entry is gone. */
+    /**
+     * Finishes the file and shows it to other apps. `false`: nothing usable was recorded and the entry is gone. [check] sees the
+     * finished file before anybody else does and may refuse it.
+     */
     @Synchronized
-    fun close(keep: Boolean): Boolean {
+    fun close(keep: Boolean, check: (Uri) -> Boolean = { true }): Boolean {
         if (closed) return false
         var good = keep
         try {
@@ -123,6 +132,7 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
             Log.w("AuriVideo", "muxer", e)
         }
         file.close()
+        good = good && check(uri)
         val resolver = context.contentResolver
         if (good) good = resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1
         if (!good) resolver.delete(uri, null, null)

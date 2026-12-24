@@ -39,6 +39,7 @@ layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
 uniform float uNoise[8];    // expected difference by brightness
 uniform float uMost;        // frames to merge at most
+uniform bool uBoth;         // both pictures are clean already: uNow has its own weight and little noise
 
 float expected(float light) {
     float at = clamp(light, 0.0, 1.0) * 7.0;
@@ -73,20 +74,22 @@ void main() {
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = imageSize(uOut);
     if (any(greaterThanEqual(gid, size))) return;
-    vec3 now = texelFetch(uNow, gid, 0).rgb;
+    vec4 center = texelFetch(uNow, gid, 0);
+    vec3 now = center.rgb;
+    float own = uBoth ? max(center.a * 16.0, 1.0) : 1.0;
     vec2 p = vec2(gid) + 0.5;
     vec3 seen = soft(uNow, p);
     float noise = expected(dot(seen, vec3(0.299, 0.587, 0.114)));
     float off;
     vec2 from = origin(p, seen, off);
-    float trust = 1.0 - smoothstep(2.2, 4.5, off / noise);
+    float trust = 1.0 - smoothstep(2.2, 4.5, off / (uBoth ? 0.7 * noise : noise));
     if (any(lessThan(from, vec2(0.0))) || any(greaterThan(from, vec2(size)))) trust = 0.0;
     vec4 past = sharp(from);
     float frames = trust * min(clamp(past.a, 0.0, 1.0) * 16.0, uMost - 1.0);
-    vec3 merged = (now + past.rgb * frames) / (1.0 + frames);
+    vec3 merged = (now * own + past.rgb * frames) / (own + frames);
 
     // Without a past the neighbours have to help
-    float alone = 1.0 - clamp(frames / 2.0, 0.0, 1.0);
+    float alone = uBoth ? 0.0 : 1.0 - clamp(frames / 2.0, 0.0, 1.0);
     if (alone > 0.0) {
         vec3 sum = now;
         float w = 1.0;
@@ -100,5 +103,5 @@ void main() {
         }
         merged = mix(merged, sum / w, 0.7 * alone);
     }
-    imageStore(uOut, gid, vec4(merged, min(frames + 1.0, 16.0) / 16.0));
+    imageStore(uOut, gid, vec4(merged, min(frames + own, 16.0) / 16.0));
 }

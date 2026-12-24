@@ -153,6 +153,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 if (isLocked) show("Video saved · $length") else show("Saved to Movies/Auri · $length · Tap to play", 5_000) { play(v.uri) }
             }
         }
+        viewModelScope.launch {
+            engine.cleaner.results.collect { r -> if (r.uri == null || isLocked) show(r.note.substringBefore(" · Tap"), 5_000) else show(r.note, 5_000) { play(r.uri) } }
+        }
         viewModelScope.launch { s.longExpMode.drop(1).collect { engine.longExposureSceneChanged() } }
         viewModelScope.launch {
             engine.status.map { it.lensTag to it.isFront }.distinctUntilChanged().drop(1).collect {

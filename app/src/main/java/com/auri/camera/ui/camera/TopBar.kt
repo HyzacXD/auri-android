@@ -73,6 +73,7 @@ import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
 import com.auri.camera.video.SubjectBox
 import com.auri.camera.video.VideoCurve
+import com.auri.camera.video.VideoShape
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
@@ -101,7 +102,11 @@ internal fun CameraTopBar(vm: CameraViewModel, narrow: Boolean, modifier: Modifi
                 FlashMode.TORCH -> Icons.Filled.FlashlightOn
             }, "Flash", status.flash != FlashMode.OFF, status.flash.name.lowercase()
         ) { vm.engine.cycleFlash() }
-        if (!body.isXPan && !vm.isVideo) FormatMenu(vm, body)
+        if (vm.isVideo) VideoShapeMenu(vm)
+        else if (!body.isXPan) FormatMenu(body.pillLabel, CaptureBody.photoAspectRatios, body, { it.menuTitle }) {
+            vm.sounds.tick()
+            s.setBody(it)
+        }
         Spacer(Modifier.weight(1f))
         val on = style != LeicaGlobalStyle.OFF
         BarPill(on, XPanTheme.leicaRed, XPanTheme.leicaRed.copy(alpha = 0.26f), "Leica Style", style.label, vm::nextLeicaStyle) {
@@ -142,22 +147,32 @@ private fun BarPill(on: Boolean, border: Color, fill: Color, label: String, stat
 )
 
 @Composable
-private fun FormatMenu(vm: CameraViewModel, body: CaptureBody) = Box {
+private fun <T> FormatMenu(label: String, all: List<T>, now: T, title: (T) -> String, onChoose: (T) -> Unit) = Box {
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.semantics(mergeDescendants = true) { contentDescription = "Aspect ratio" }.height(32.dp).clip(CircleShape).background(glossyOrange)
             .tap { open = true }.padding(start = 10.dp, end = 7.dp),
         Arrangement.spacedBy(1.dp), Alignment.CenterVertically
     ) {
-        Text(body.pillLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic, maxLines = 1)
         Icon(Icons.Filled.ExpandMore, null, Modifier.size(13.dp), Color.White)
     }
     DropdownMenu(open, { open = false }, containerColor = XPanTheme.card) {
-        for (b in CaptureBody.photoAspectRatios) MenuRow(b.menuTitle, null, b == body) {
+        for (b in all) MenuRow(title(b), null, b == now) {
             open = false
-            vm.sounds.tick()
-            vm.settings.setBody(b)
+            onChoose(b)
         }
+    }
+}
+
+/** A film keeps its shape while it is recorded. */
+@Composable
+private fun VideoShapeMenu(vm: CameraViewModel) {
+    val p by vm.videoSettings.params.collectAsStateWithLifecycle()
+    val recording by remember { vm.engine.video.map { it.isRecording }.distinctUntilChanged() }.collectAsStateWithLifecycle(vm.engine.video.value.isRecording)
+    if (!recording) FormatMenu(p.shape.label, VideoShape.entries, p.shape, { it.title }) {
+        vm.sounds.tick()
+        vm.videoSettings.set(p.copy(shape = it))
     }
 }
 
@@ -206,6 +221,12 @@ internal fun StatusStrip(vm: CameraViewModel, modifier: Modifier = Modifier) = R
             Tag(Color.Black.copy(alpha = 0.72f), Modifier.border(0.8.dp, XPanTheme.amber.copy(alpha = 0.45f), CircleShape)) {
                 CircularProgressIndicator(Modifier.size(10.dp), XPanTheme.amber, 1.5.dp)
                 Text(if (queue <= 1) "SAVING" else "QUEUE · $queue", color = XPanTheme.amber, fontSize = 9.5.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
+            }
+        }
+        val cleaning by vm.engine.cleaner.state.collectAsStateWithLifecycle()
+        cleaning?.takeIf { !film.isRecording }?.let {
+            Tag(Color.Black.copy(alpha = 0.72f), Modifier.border(0.8.dp, XPanTheme.amber.copy(alpha = 0.45f), CircleShape)) {
+                Text("NOISE · ${(it.progress * 100).toInt()}%", color = XPanTheme.amber, fontSize = 9.5.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
             }
         }
         if (focus.isLocked) Tag(XPanTheme.amber, Modifier.semantics { contentDescription = "Unlock focus and exposure" }, vm::unlock) {

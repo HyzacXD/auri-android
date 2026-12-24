@@ -13,7 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [SurfaceTexture.getTransformMatrix].
  */
 class CameraTexture(
-    private val context: GpuContext = GpuContext.preview
+    private val context: GpuContext = GpuContext.preview,
+    /** For decoded films: pixel by pixel from the top left of the buffer. The usual matrix is a touch narrower than the picture, which blurs it. */
+    private val exact: Boolean = false
 ) : AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -143,9 +145,9 @@ class CameraTexture(
             fboId = ids[0]
         }
         val program = context.programCache.getGraphics(
-            PROGRAM_NAME,
+            if (exact) "${PROGRAM_NAME}_exact" else PROGRAM_NAME,
             VERTEX_SHADER,
-            FRAGMENT_SHADER
+            if (exact) FRAGMENT_SHADER.replace("texture(uOesTex, vTexCoord)", "texelFetch(uOesTex, ivec2(gl_FragCoord.xy), 0)") else FRAGMENT_SHADER
         )
 
         GLES31.glBindFramebuffer(GLES31.GL_FRAMEBUFFER, fboId)

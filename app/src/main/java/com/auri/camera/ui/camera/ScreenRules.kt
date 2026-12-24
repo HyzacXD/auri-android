@@ -7,6 +7,7 @@ import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoShape
 import com.auri.camera.video.VideoSize
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -29,6 +30,12 @@ object ScreenRules {
             val h = min(width * body.aspectRatio, height)
             min(width, h / body.aspectRatio) to h
         }
+    }
+
+    /** The same for a film. */
+    fun viewfinder(shape: VideoShape, width: Float, height: Float): Pair<Float, Float> = shape.body?.let { viewfinder(it, width, height) } ?: run {
+        val h = min(width * shape.ratio.toFloat(), height)
+        h / shape.ratio.toFloat() to h
     }
 
     /** Zoom after dragging by [dx] dp: 122 dp double or halve it. Close to a lens it snaps to the lens. */

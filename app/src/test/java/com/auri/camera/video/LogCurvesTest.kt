@@ -71,4 +71,43 @@ class LogCurvesTest {
             }
         }
     }
+
+    /** The exported file does in an editor what the formulas say, also between its points. */
+    @Test
+    fun exportedLutsAreExactEnough() {
+        val random = java.util.Random(3)
+        for (curve in VideoCurve.entries.filter { it.isLog }) for (contrast in ViewContrast.entries) {
+            val text = ViewLuts.cube(curve, contrast)
+            assertTrue("Auri reads its own files", com.auri.camera.catalog.LutCatalog.parseCubeFile(text) != null)
+            val lines = text.lines().filter { it.isNotEmpty() && it[0].isDigit() }
+            val n = text.lines().first { it.startsWith("LUT_3D_SIZE") }.substringAfter(' ').toInt()
+            assertEquals(n * n * n, lines.size)
+            val table = DoubleArray(lines.size * 3).also { t -> lines.forEachIndexed { i, l -> l.split(' ').forEachIndexed { c, v -> t[i * 3 + c] = v.toDouble() } } }
+            fun at(r: Int, g: Int, b: Int, c: Int) = table[((b * n + g) * n + r) * 3 + c]
+            fun look(s: DoubleArray, c: Int): Double {
+                val i = IntArray(3) { (s[it] * (n - 1)).toInt().coerceAtMost(n - 2) }
+                val f = DoubleArray(3) { s[it] * (n - 1) - i[it] }
+                return (0..7).sumOf { k ->
+                    val d = intArrayOf(k and 1, k shr 1 and 1, k shr 2)
+                    (0..2).fold(1.0) { w, a -> w * if (d[a] == 1) f[a] else 1 - f[a] } * at(i[0] + d[0], i[1] + d[1], i[2] + d[2], c)
+                }
+            }
+            // Greys and soft colours, as in nearly every picture
+            var sum = 0.0
+            repeat(2_000) {
+                val light = 0.18 * Math.pow(2.0, random.nextDouble() * 7 - 4)
+                val s = DoubleArray(3) { curve.encode(light * (0.8 + 0.4 * random.nextDouble())) }
+                val want = ViewLuts.shown(curve, contrast, s)
+                for (c in 0..2) {
+                    sum += kotlin.math.abs(look(s, c) - want[c])
+                    assertEquals("$curve $contrast at $light", want[c], look(s, c), 0.025)
+                }
+            }
+            assertTrue("$curve $contrast mean ${sum / 6_000}", sum / 6_000 < 0.001)
+            val grey = ViewLuts.shown(curve, contrast, DoubleArray(3) { curve.encode(0.18) })
+            for (c in 0..2) assertEquals("middle grey", VideoCurve.STANDARD.encode(0.18), grey[c], 1e-3)
+        }
+        val dark = ViewContrast.STRONG.encode(0.03)
+        assertTrue("more contrast", dark < ViewContrast.NEUTRAL.encode(0.03) && ViewContrast.STRONG.encode(0.5) > ViewContrast.NEUTRAL.encode(0.5))
+    }
 }

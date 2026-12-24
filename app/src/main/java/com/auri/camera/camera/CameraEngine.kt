@@ -55,11 +55,17 @@ import com.auri.camera.video.StageCamera
 import com.auri.camera.video.Subject
 import com.auri.camera.video.SubjectBox
 import com.auri.camera.video.VideoCodec
+import com.auri.camera.video.CleaningJob
+import com.auri.camera.video.Pixels
+import com.auri.camera.video.VideoCleaner
 import com.auri.camera.video.VideoCurve
+import com.auri.camera.video.VideoCut
+import com.auri.camera.video.VideoDenoise
 import com.auri.camera.video.VideoEncoder
 import com.auri.camera.video.VideoOffer
 import com.auri.camera.video.VideoParams
 import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoShape
 import com.auri.camera.video.VideoSize
 import com.auri.camera.video.VideoStage
 import java.io.IOException
@@ -240,6 +246,7 @@ class CameraEngine(
         wanted = true
         visible = true
         PhotoQueueService.stop()
+        cleaner.resume()
         motion.start()
         restart()
     }
@@ -601,7 +608,8 @@ class CameraEngine(
         if (!canChange()) return@onCamera
         focus.resume()
         subjectAt = 0
-        s.follow(s.plan.inFrame((x / viewWidth).coerceIn(0f, 1f)), s.plan.inFrame((y / viewHeight).coerceIn(0f, 1f)))
+        val (u, v) = s.plan.kept(sensorLies())
+        s.follow(s.plan.inFrame((x / viewWidth).coerceIn(0f, 1f), u), s.plan.inFrame((y / viewHeight).coerceIn(0f, 1f), v))
     }
 
     fun stopFollowing() = onCamera { stage?.unfollow() }
@@ -1499,21 +1507,35 @@ class CameraEngine(
 
     // --- video
 
+    /** Reduces the noise of recordings afterwards. */
+    val cleaner = VideoCleaner(app, scope, isBusy = { gate.pending > 0 || _capture.value.isCapturing }, isWatched = { link.isRunning })
+    private var cleansWith = VideoDenoise.OFF
+
     private val videoPrefs = app.getSharedPreferences("video_speed", Context.MODE_PRIVATE)
-    private fun refusal(t: CameraTraits, size: VideoSize?, fps: Int) = "no_${t.id}_${size}_$fps"
+    private fun refusal(t: CameraTraits, size: VideoSize?, fps: Int, whole: Boolean) = "no_${t.id}_${size}_$fps${if (whole) "_whole" else ""}"
 
     /** The lens did not reach the chosen rate: remember that, and go on with what it can do. */
     private fun tooSlow(t: CameraTraits, plan: VideoPlan, real: Int) {
         if (stage?.plan != plan) return
         Log.i(TAG, "camera ${t.id} gives $real instead of ${plan.fps} frames a second; ${t.speeds()}")
-        videoPrefs.edit().putBoolean(refusal(t, plan.size, plan.fps), true).apply()
+        videoPrefs.edit().putBoolean(refusal(t, plan.size, plan.fps, plan.whole), true).apply()
         offers.remove(t.id)
-        toast("This lens gives other apps only $real frames a second at ${plan.size?.label ?: "this size"}")
+        if (plan.whole) toast("The full sensor is too slow on this lens at ${plan.size?.label ?: "this size"}: ${plan.shape.label} is cut from 16:9")
+        else toast("This lens gives other apps only $real frames a second at ${plan.size?.label ?: "this size"}")
         videoParamsChanged()
     }
 
     private fun offer(t: CameraTraits) = offers.getOrPut(t.id) {
-        t.videoOffer({ size, fps -> videoPrefs.getBoolean(refusal(t, size, fps), false) }) { w, h, fps -> VideoCodec.entries.any { VideoEncoder.encodes(it, w, h, fps) } }
+        t.videoOffer(
+            { size, fps, whole -> videoPrefs.getBoolean(refusal(t, size, fps, whole), false) },
+            // A frame of the whole sensor in 4K takes 100 MB on the GPU, and several are under way
+            if (memory < 7_000_000_000L) VideoSize.HD else VideoSize.UHD
+        ) { size, fps ->
+            VideoCodec.entries.any { c ->
+                val film = VideoCut.of(size, if (size.long * 9 == size.short * 16) VideoShape.WIDE else VideoShape.SENSOR) { VideoEncoder.encodes(c, it.long, it.short, fps) }.film
+                VideoEncoder.encodes(c, film.long, film.short, fps)
+            }
+        }
     }
 
     /** What was chosen, then with less and less of what phones may refuse. */
@@ -1521,17 +1543,18 @@ class CameraEngine(
         val o = offer(t)
         fun plan(p: VideoParams, o: VideoOffer, tenBit: Boolean): VideoPlan {
             val v = VideoPlan.of(p, o, tenBit)
-            val size = t.videoStream(v.size)
+            val size = t.videoStream(v.size, v.whole)
+            fun cut(c: VideoCodec) = VideoCut.of(Pixels(size.width, size.height), v.shape) { VideoEncoder.encodes(c, it.long, it.short, v.fps) }
+            fun works(c: VideoCodec) = cut(c).film.let { VideoEncoder.encodes(c, it.long, it.short, v.fps) }
             val other = VideoCodec.entries.first { it != v.codec }
-            return if (VideoEncoder.encodes(v.codec, size.width, size.height, v.fps) || !VideoEncoder.encodes(other, size.width, size.height, v.fps)) v
-            else v.copy(codec = other, tenBit = false)
+            return if (works(v.codec) || !works(other)) v.copy(cut = cut(v.codec)) else v.copy(codec = other, tenBit = false, cut = cut(other))
         }
-        val plainer = o.copy(hlg = false, makerSteady = false)
+        val plainer = o.copy(whole = emptyMap(), hlg = false, makerSteady = false)
         return listOf(
-            plan(videoParams, o, VideoEncoder.encodes10), plan(videoParams, o.copy(makerSteady = false), VideoEncoder.encodes10),
+            plan(videoParams, o, VideoEncoder.encodes10), plan(videoParams, o.copy(whole = emptyMap()), VideoEncoder.encodes10), plan(videoParams, o.copy(makerSteady = false), VideoEncoder.encodes10),
             plan(videoParams, plainer, VideoEncoder.encodes10), plan(videoParams.copy(fps = min(30, videoParams.fps)), plainer, VideoEncoder.encodes10),
             plan(videoParams.copy(size = VideoSize.HD, fps = 30, curve = VideoCurve.STANDARD), plainer, false)
-        ).distinct().map { StreamPlan(t.videoStream(it.size), null, null, video = it) }
+        ).distinct().map { StreamPlan(t.videoStream(it.size, it.whole), null, null, video = it) }
     }
 
     private fun videoParamsChanged() {
@@ -1583,6 +1606,8 @@ class CameraEngine(
         s.focal = l.focalMM / WIDTH_35 * s.zoom
     }
 
+    private fun sensorLies() = (link.traits?.info?.sensorOrientation ?: 90) % 180 != 0
+
     private fun frameLook() = FrameLook(liveParams(), exposure.iso, videoParams, uprightTurns(), link.traits?.let { 2f.pow(current().protection(it)) } ?: 1f)
 
     private fun uprightTurns() = when (level.value.orientation) {
@@ -1600,8 +1625,11 @@ class CameraEngine(
     /** The focus goes with the subject; the lens is not asked more than five times a second. */
     private fun subjectMoved(s: Subject?) {
         val plan = stage?.plan ?: return
+        val (wide, high) = plan.kept(sensorLies())
         _video.update { v ->
-            v.copy(subject = s?.let { it.copy(box = SubjectBox(plan.inView(it.box.x), plan.inView(it.box.y), (it.box.width / (1 - 2 * plan.margin)).toFloat(), (it.box.height / (1 - 2 * plan.margin)).toFloat())) })
+            v.copy(subject = s?.let {
+                it.copy(box = SubjectBox(plan.inView(it.box.x, wide), plan.inView(it.box.y, high), (it.box.width / (1 - 2 * plan.margin) / wide).toFloat(), (it.box.height / (1 - 2 * plan.margin) / high).toFloat()))
+            })
         }
         val f = focusUi.value
         if (f.isTapActive || f.isLocked || base.focus != Focus.Continuous) return
@@ -1657,12 +1685,15 @@ class CameraEngine(
         _video.update { it.copy(isBusy = true) }
         // Before the microphone listens
         feedback.haptic(Haptic.HEAVY)
+        cleansWith = videoParams.denoise
+        cleaner.makeRoom()
         try {
-            s.start(stream.width, stream.height, level.value.orientation.photoRotationAngle(t.info.front, t.info.sensorOrientation), videoParams.lowCut, videoParams.bitrate)
+            s.start(s.plan.cut?.film ?: Pixels(stream.width, stream.height), level.value.orientation.photoRotationAngle(t.info.front, t.info.sensorOrientation), videoParams.lowCut, videoParams.bitrate * if (cleansWith == VideoDenoise.OFF) 1.0 else VideoCleaner.RECORD_QUALITY)
             _video.update { it.copy(isRecording = true, isPaused = false, seconds = 0.0, hasSound = s.hasSound) }
             if (!s.hasSound) toast("Recording without sound")
             tapeJob = scope.launch { watchTape(s) }
         } catch (e: IOException) {
+            cleaner.recordingEnded()
             Log.w(TAG, "video did not start", e)
             toast(e.message ?: "The recording could not start")
         } finally {
@@ -1692,7 +1723,7 @@ class CameraEngine(
             if (!relaxed && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
                 relaxed = true
                 s.relax()
-                toast("The phone gets hot: noise reduction and portrait pause")
+                toast("The phone gets hot: blur and portrait pause")
             }
             n++
             delay(100)
@@ -1711,7 +1742,12 @@ class CameraEngine(
             }
             feedback.haptic(Haptic.MEDIUM)
             why?.let(::toast)
-            if (saved == null) toast("Nothing was recorded") else _videos.tryEmit(saved)
+            if (saved == null) toast("Nothing was recorded") else {
+                _videos.tryEmit(saved)
+                val p = s.plan
+                if (cleansWith != VideoDenoise.OFF) cleaner.add(CleaningJob(saved.uri.toString(), cleansWith, p.codec, p.curve, p.fps, p.tenBit, videoParams.bitrate))
+            }
+            cleaner.recordingEnded()
             if (gate.pending == 0) PhotoQueueService.stop()
         }
     }

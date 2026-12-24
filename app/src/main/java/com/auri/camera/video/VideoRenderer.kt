@@ -3,6 +3,7 @@ package com.auri.camera.video
 import android.graphics.Bitmap
 import android.util.Log
 import com.auri.camera.engine.ImagePipeline
+import com.auri.camera.gpu.CiOps
 import com.auri.camera.gpu.Fmt
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
@@ -19,11 +20,11 @@ import kotlin.math.roundToInt
 internal class FrameLook(val params: RenderParams, val iso: Float, val video: VideoParams, /** Quarter turns that put people upright. */ val turnsCW: Int, /** Makes the camera's log or HLG light as bright as it was. */ var gain: Float = 1f)
 
 /**
- * All that happens to a video frame on the GPU: noise, look or log curve, portrait, stabilisation, screen, encoder. Only on
+ * All that happens to a video frame on the GPU while it is filmed: look or log curve, portrait, stabilisation, screen, encoder. Only on
  * the GL thread of [context]. A recorded frame waits a few frames, so that the stabilisation knows what the hand does next.
  */
 internal class VideoRenderer(
-    private val context: GpuContext, private val pipeline: ImagePipeline, val plan: VideoPlan, private val mirrored: Boolean, private val sensorOrientation: Int,
+    private val app: android.content.Context, private val context: GpuContext, private val pipeline: ImagePipeline, val plan: VideoPlan, private val mirrored: Boolean, private val sensorOrientation: Int,
     /** `null`: the frame is only cropped by the plan's margin, or not at all. */
     private val path: SteadyPath?,
     /** Memory for frames that wait. */
@@ -31,7 +32,6 @@ internal class VideoRenderer(
 ) : AutoCloseable {
     private class Queued(val image: GpuImage, val clock: FrameClock, val shape: FrameShape)
 
-    private var denoiser: VideoDenoiser? = null
     private var people: PersonFollower? = null
     private val queue = ArrayDeque<Queued>()
     private var sink: EncoderSurface? = null
@@ -39,8 +39,6 @@ internal class VideoRenderer(
     private val photo = AtomicReference<CompletableDeferred<Bitmap?>?>()
 
     /** Set when the phone cannot keep up. */
-    @Volatile
-    var skipDenoise = false
     @Volatile
     var skipPortrait = false
     /** Frames that reached the encoder. */
@@ -50,6 +48,8 @@ internal class VideoRenderer(
     @Volatile
     var failure: Exception? = null
         private set
+    /** The user's own LUT on the GPU; `null` in the pair: the file is no use. */
+    private var table: Pair<String, com.auri.camera.gpu.Lut3D?>? = null
     val isTenBit get() = sink?.tenBit == true
 
     /** From now on frames go into the encoder. [timeOf]: a frame's time in the film, or `null` when it does not belong to it. */
@@ -78,20 +78,28 @@ internal class VideoRenderer(
     fun frame(gpu: Gpu, raw: GpuImage, clock: FrameClock, shape: FrameShape, look: FrameLook, full: Boolean = true): GpuImage {
         // Memory for a frame that is not kept has to be found anew for every step of every frame, which takes longer than the steps
         context.pool.budgetBytes = max(TexturePool.PREVIEW_BUDGET_BYTES, raw.width * raw.height * 8L * KEPT)
-        val merge = if (skipDenoise) 1 else look.video.denoise.frames
-        val clean = if (merge > 1) (denoiser ?: VideoDenoiser().also { denoiser = it }).next(gpu, raw, merge) else raw
-        if (merge <= 1) dropDenoiser()
-        val picture = develop(gpu, clean, look)
+        val picture = develop(gpu, raw, look)
         var kept = false
         try {
             val ask = if (full) photo.getAndSet(null) else null
-            val direct = if (plan.source != null && (look.video.viewAssist || ask != null)) colour(gpu, clean, null, look.gain) else null
+            val v = look.video
+            val own = if (plan.source != null && v.viewAssist) table(gpu, v.view) else null
+            val direct = if (plan.source != null && (v.viewAssist && own == null || ask != null))
+                colour(gpu, raw, null, look.gain, if (v.view == ViewLuts.STRONG) ViewContrast.STRONG else ViewContrast.NEUTRAL) else null
             val seen = try {
                 val now = path?.bands(clock, shape, clock.middle) ?: Bands.plain(plan.margin, shape.width, shape.height)
                 // A log picture is of use only in a film: the photo gets normal contrast
-                ask?.complete(warp(gpu, direct ?: picture, now, shape, shape.width, shape.height).use { gpu.download(it) })
+                ask?.complete(warp(gpu, direct ?: picture, now, shape, shape.width, shape.height).use { all -> middle(gpu, all).use { gpu.download(it) } })
                 val k = min(1.0, SCREEN_EDGE.toDouble() / max(shape.width, shape.height))
-                warp(gpu, direct?.takeIf { look.video.viewAssist } ?: picture, now, shape, (shape.width * k).roundToInt(), (shape.height * k).roundToInt())
+                val screen = warp(gpu, direct?.takeIf { v.viewAssist && own == null } ?: picture, now, shape, (shape.width * k).roundToInt(), (shape.height * k).roundToInt())
+                when {
+                    // Such a LUT expects the log picture itself
+                    own != null -> screen.use { CiOps.colorCube(gpu, it, own) }
+                    plan.source != null && v.viewAssist && v.view == ViewLuts.LOOK -> screen.use {
+                        pipeline.applyGrading(gpu, it, look.params.copy(aperture = look.params.aperture.copy(enabled = false)), look.iso, isPreview = true)
+                    }
+                    else -> screen
+                }
             } finally {
                 direct?.close()
             }
@@ -104,6 +112,14 @@ internal class VideoRenderer(
         } finally {
             if (!kept) picture.close()
         }
+    }
+
+    private fun table(gpu: Gpu, view: String): com.auri.camera.gpu.Lut3D? {
+        if (table?.first != view) {
+            table?.second?.close()
+            table = view to ViewLuts.load(app, view)?.uploadLut3D(gpu)
+        }
+        return table?.second
     }
 
     private fun lookAhead(shape: FrameShape): Int =
@@ -136,7 +152,7 @@ internal class VideoRenderer(
     }
 
     /** [curve] `null`: normal contrast for the screen. */
-    private fun colour(gpu: Gpu, clean: GpuImage, curve: VideoCurve?, gain: Float): GpuImage = colour(gpu, clean, plan.source!!, curve, gain)
+    private fun colour(gpu: Gpu, clean: GpuImage, curve: VideoCurve?, gain: Float, contrast: ViewContrast = ViewContrast.NEUTRAL): GpuImage = colour(gpu, clean, plan.source!!, curve, gain, contrast)
 
     private fun warp(gpu: Gpu, image: GpuImage, bands: Array<DoubleArray>, shape: FrameShape, w: Int, h: Int): GpuImage {
         val out = gpu.image(w, h)
@@ -150,6 +166,14 @@ internal class VideoRenderer(
         return out
     }
 
+    /** The part of an upright picture that is in the film. */
+    private fun middle(gpu: Gpu, image: GpuImage): GpuImage {
+        val (u, v) = plan.kept(sensorOrientation % 180 != 0)
+        val w = (image.width * u).roundToInt()
+        val h = (image.height * v).roundToInt()
+        return CiOps.crop(gpu, image, (image.width - w) / 2, (image.height - h) / 2, w, h)
+    }
+
     private fun texels(gpu: Gpu, bands: Array<DoubleArray>) = gpu.uploadFloats(3, Bands.COUNT, Bands.texels(bands), Fmt.RGBA32F)
 
     private fun send(gpu: Gpu) {
@@ -159,7 +183,7 @@ internal class VideoRenderer(
             val target = sink ?: return
             val bands = path?.bands(q.clock, q.shape, Long.MAX_VALUE / 2) ?: Bands.plain(plan.margin, q.shape.width, q.shape.height)
             try {
-                texels(gpu, bands).use { b -> target.draw(q.image, b, q.shape, EncoderSurface.toUpright(sensorOrientation, mirrored), time) }
+                texels(gpu, bands).use { b -> target.draw(q.image, b, q.shape, EncoderSurface.toUpright(sensorOrientation, mirrored, plan.cut), time) }
                 recorded++
             } catch (e: RuntimeException) {
                 Log.e("AuriVideo", "frame not recorded", e)
@@ -168,19 +192,15 @@ internal class VideoRenderer(
         }
     }
 
-    private fun dropDenoiser() {
-        denoiser?.close()
-        denoiser = null
-    }
-
     override fun close() {
         queue.forEach { it.image.close() }
         queue.clear()
         sink?.close()
         sink = null
-        dropDenoiser()
         people?.close()
         people = null
+        table?.second?.close()
+        table = null
         photo.getAndSet(null)?.complete(null)
         context.pool.budgetBytes = TexturePool.PREVIEW_BUDGET_BYTES
         context.run { context.pool.trimOnGlThread(TexturePool.PREVIEW_BUDGET_BYTES) }
@@ -195,7 +215,7 @@ internal class VideoRenderer(
         const val PROTECT_EV = 1f
 
         /** Scene light as the camera delivered it, in the colours and curve of [curve]; `null`: for the screen. */
-        fun colour(gpu: Gpu, image: GpuImage, source: LightSource, curve: VideoCurve?, gain: Float = 1f): GpuImage {
+        fun colour(gpu: Gpu, image: GpuImage, source: LightSource, curve: VideoCurve?, gain: Float = 1f, contrast: ViewContrast = ViewContrast.NEUTRAL): GpuImage {
             val from = if (source == LightSource.HLG) Gamut.REC2020 else Gamut.REC709
             val m = from.matrixTo(curve?.gamut ?: Gamut.REC709)
             val out = gpu.image(image.width, image.height)
@@ -205,6 +225,7 @@ internal class VideoRenderer(
                 // The matrix is stored row by row, GL wants columns
                 mat3("uGamut", FloatArray(9) { m[it % 3 * 3 + it / 3].toFloat() })
                 float("uGain", gain)
+                float("uContrast", contrast.gamma.toFloat())
                 float("uSteepness", Carrier.STEEPNESS.toFloat())
             }
             gpu.barrier()

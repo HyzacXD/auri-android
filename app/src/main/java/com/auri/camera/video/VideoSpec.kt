@@ -28,6 +28,7 @@ enum class VideoDenoise(val label: String, val frames: Int) { OFF("Off", 1), LIG
 data class VideoParams(
     val size: VideoSize = VideoSize.HD,
     val fps: Int = 30,
+    val shape: VideoShape = VideoShape.WIDE,
     val codec: VideoCodec = VideoCodec.HEVC,
     val curve: VideoCurve = VideoCurve.STANDARD,
     val steadiness: Steadiness = Steadiness.STANDARD,
@@ -39,6 +40,8 @@ data class VideoParams(
     val tracking: Boolean = true,
     /** Shows log and HLG with normal contrast; the file stays as chosen. */
     val viewAssist: Boolean = true,
+    /** What [viewAssist] shows, see [ViewLuts]. */
+    val view: String = ViewLuts.NEUTRAL,
     val lowCut: Boolean = false,
     /** Simulated blur behind the subject, by f-stop. The focus goes with the subject, so none is stored. */
     val aperture: ApertureParams = ApertureParams(fStop = 2.8),
@@ -58,15 +61,20 @@ data class VideoParams(
 
 /** What a camera can record. */
 data class VideoOffer(
-    /** Frames a second that each size reaches. */
+    /** Frames a second that each size reaches with a picture of 16:9. */
     val sizes: Map<VideoSize, List<Int>> = emptyMap(),
+    /** The same with the whole 4:3 sensor. */
+    val whole: Map<VideoSize, List<Int>> = emptyMap(),
     /** 10-bit HLG stream. */
     val hlg: Boolean = false,
     /** Accepts a tone curve of ours with this many points; 0 = no. */
     val curvePoints: Int = 0,
     val makerSteady: Boolean = false,
     val optical: Boolean = false
-)
+) {
+    fun rates(size: VideoSize?, shape: VideoShape): List<Int> =
+        (sizes[size].orEmpty() + if (shape.wantsSensor) whole[size].orEmpty() else emptyList()).distinct().sorted()
+}
 
 /** One recording as it will really be. Everything the camera session depends on is in here, so a change restarts it. */
 data class VideoPlan(
@@ -79,20 +87,29 @@ data class VideoPlan(
     val maker: Boolean,
     val optical: Boolean,
     /** Our own stabilisation with this share of the picture as reserve on each side; 0 = none. */
-    val margin: Double
+    val margin: Double,
+    val shape: VideoShape = VideoShape.WIDE,
+    /** The camera delivers its whole 4:3 sensor. */
+    val whole: Boolean = false,
+    /** `null`: the film is the whole picture. */
+    val cut: VideoCut? = null
 ) {
     val ownSteady get() = margin > 0
 
-    /** Place in the steady picture of a point (0..1) of the camera's frame, and back. Without the correction of the moment. */
-    fun inView(v: Float) = ((v - margin) / (1 - 2 * margin)).toFloat()
-    fun inFrame(v: Float) = (margin + v * (1 - 2 * margin)).toFloat()
+    /** Share of the upright picture's width and height that is in the film. [sideways]: the sensor lies when the phone stands. */
+    fun kept(sideways: Boolean): Pair<Float, Float> = cut?.let { if (sideways) it.keepShort to it.keepLong else it.keepLong to it.keepShort } ?: (1f to 1f)
+
+    /** Place in the film of a point (0..1) of the camera's frame, and back; [kept]: of that axis. Without the correction of the moment. */
+    fun inView(v: Float, kept: Float = 1f) = 0.5f + ((v - margin) / (1 - 2 * margin) - 0.5).toFloat() / kept
+    fun inFrame(v: Float, kept: Float = 1f) = (margin + (0.5 + (v - 0.5) * kept) * (1 - 2 * margin)).toFloat()
 
     companion object {
         /** [encodes10]: the phone has an encoder for 10-bit HEVC that takes pictures from the GPU. */
         fun of(p: VideoParams, o: VideoOffer, encodes10: Boolean): VideoPlan {
             val size = p.size.takeIf { it in o.sizes } ?: o.sizes.keys.minByOrNull { it.ordinal }
-            val rates = o.sizes[size].orEmpty()
+            val rates = o.rates(size, p.shape)
             val fps = if (p.fps in rates) p.fps else rates.filter { it <= p.fps }.maxOrNull() ?: rates.minOrNull() ?: 30
+            val whole = p.shape.wantsSensor && fps in o.whole[size].orEmpty()
             val hlg = o.hlg && encodes10
             // HLG without its 10 bits shows steps in every sky
             val curve = if (p.curve == VideoCurve.HLG && !hlg) VideoCurve.STANDARD else p.curve
@@ -103,15 +120,16 @@ data class VideoPlan(
                 else -> LightSource.APPROXIMATE
             }
             val tenBit = curve != VideoCurve.STANDARD && encodes10
-            // The maker's own is made for 30 frames a second and 1080p; above that phones may ignore or refuse it
-            val maker = p.steadiness == Steadiness.STANDARD && o.makerSteady && fps <= 30
+            // The maker's own is made for 30 frames a second and 16:9; beyond that phones may ignore or refuse it
+            val maker = p.steadiness == Steadiness.STANDARD && o.makerSteady && fps <= 30 && !whole
             val margin = when (p.steadiness) {
                 Steadiness.STANDARD -> if (maker) 0.0 else 0.06
                 Steadiness.ACTIVE -> 0.10
                 else -> 0.0
             }
             return VideoPlan(
-                size, fps, curve, source, if (tenBit) VideoCodec.HEVC else p.codec, tenBit, maker, o.optical && p.steadiness != Steadiness.OFF, margin
+                size, fps, curve, source, if (tenBit) VideoCodec.HEVC else p.codec, tenBit, maker, o.optical && p.steadiness != Steadiness.OFF, margin,
+                p.shape, whole
             )
         }
 

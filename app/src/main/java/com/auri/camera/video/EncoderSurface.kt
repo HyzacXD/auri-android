@@ -157,9 +157,9 @@ internal class EncoderSurface(private val context: GpuContext, surface: Surface,
 
         /**
          * The encoder gets its pictures as the sensor lies, the player turns them. [mirrored]: front camera frames arrive as
-         * in a mirror, but a film shows others what they would see.
+         * in a mirror, but a film shows others what they would see. [cut]: only this middle part is filmed.
          */
-        fun toUpright(sensorOrientation: Int, mirrored: Boolean): FloatArray {
+        fun toUpright(sensorOrientation: Int, mirrored: Boolean, cut: VideoCut? = null): FloatArray {
             // x = a u + b v + c, y = d u + e v + f
             val m = when (((sensorOrientation % 360) + 360) % 360) {
                 90 -> floatArrayOf(0f, -1f, 1f, 1f, 0f, 0f)
@@ -171,6 +171,15 @@ internal class EncoderSurface(private val context: GpuContext, surface: Surface,
                 m[0] = -m[0]
                 m[1] = -m[1]
                 m[2] = 1 - m[2]
+            }
+            if (cut != null) {
+                val (u, v) = cut.keepLong to cut.keepShort
+                m[2] += (m[0] * (1 - u) + m[1] * (1 - v)) / 2
+                m[5] += (m[3] * (1 - u) + m[4] * (1 - v)) / 2
+                m[0] *= u
+                m[3] *= u
+                m[1] *= v
+                m[4] *= v
             }
             return floatArrayOf(m[0], m[3], 0f, m[1], m[4], 0f, m[2], m[5], 1f)
         }

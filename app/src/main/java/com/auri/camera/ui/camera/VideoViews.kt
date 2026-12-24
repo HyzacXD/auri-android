@@ -1,8 +1,11 @@
 package com.auri.camera.ui.camera
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,8 +28,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -34,6 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -49,15 +57,24 @@ import com.auri.camera.ui.common.ApertureRuler
 import com.auri.camera.ui.common.LabeledSlider
 import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
+import com.auri.camera.video.OwnLut
+import com.auri.camera.video.Pixels
 import com.auri.camera.video.Steadiness
 import com.auri.camera.video.VideoCodec
 import com.auri.camera.video.VideoCurve
 import com.auri.camera.video.VideoDenoise
 import com.auri.camera.video.VideoEncoder
+import com.auri.camera.video.VideoParams
 import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoShape
 import com.auri.camera.video.VideoSize
+import com.auri.camera.video.ViewLuts
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -136,6 +153,8 @@ private fun SubjectFrame(vm: CameraViewModel) {
         val right = (b.x + b.width / 2).coerceIn(0f, 1f) * size.width
         val top = (b.y - b.height / 2).coerceIn(0f, 1f) * size.height
         val bottom = (b.y + b.height / 2).coerceIn(0f, 1f) * size.height
+        // Beside the film, though still in the camera's picture
+        if (right <= left || bottom <= top) return@Canvas
         val l = min(min(right - left, bottom - top) * 0.28f, 18.dp.toPx())
         for ((x, dx) in listOf(left to l, right to -l)) for ((y, dy) in listOf(top to l, bottom to -l)) {
             drawLine(color, Offset(x, y), Offset(x + dx, y), 2.dp.toPx(), StrokeCap.Round)
@@ -160,7 +179,16 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
             if (!v.isRecording) {
                 val sizes = v.offer.sizes.keys.toList()
                 if (sizes.isNotEmpty()) Choices("Size", sizes.map { it.label }, sizes.indexOf(plan?.size ?: p.size).coerceAtLeast(0)) { set(p.copy(size = sizes[it])) }
-                val rates = v.offer.sizes[plan?.size].orEmpty().ifEmpty { listOf(30) }
+                Choices("Shape", VideoShape.entries.map { it.label }, p.shape.ordinal) { set(p.copy(shape = VideoShape.entries[it])) }
+                plan?.cut?.let { c ->
+                    Note("${c.film.long} × ${c.film.short}. " + when {
+                        plan.whole -> "Uses the full height of the sensor."
+                        p.shape.wantsSensor -> "Cut from 16:9: this lens is not fast enough for the full sensor at ${plan.fps}."
+                        p.shape == VideoShape.WIDE -> "The full width of the sensor."
+                        else -> "The full width of the sensor, less height."
+                    })
+                }
+                val rates = v.offer.rates(plan?.size, p.shape).ifEmpty { listOf(30) }
                 Choices("Frames per Second", rates.map { "$it" }, rates.indexOf(plan?.fps ?: p.fps).coerceAtLeast(0)) { set(p.copy(fps = rates[it])) }
                 // HLG needs ten bits from the camera to the file
                 val curves = VideoCurve.entries.filter { it != VideoCurve.HLG || v.offer.hlg && com.auri.camera.video.VideoEncoder.encodes10 }
@@ -171,12 +199,22 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
                     else "${curve.note.trimEnd('.')}. Looks rest.${if (plan != null) if (plan.tenBit) " 10-bit HEVC." else " 8-bit: this phone offers no more, grade gently." else ""}"
                 )
             }
-            if ((plan?.curve ?: p.curve) != VideoCurve.STANDARD) Switch("Show with normal contrast", "Only on the screen", p.viewAssist) { set(p.copy(viewAssist = it)) }
+            if ((plan?.curve ?: p.curve) != VideoCurve.STANDARD) ViewLutChoice(vm, p, plan?.curve ?: p.curve, v.isRecording)
             if (!v.isRecording) {
                 Choices("Stabilisation", Steadiness.entries.map { it.label }, p.steadiness.ordinal) { set(p.copy(steadiness = Steadiness.entries[it])) }
                 Note(p.steadiness.note + if (p.steadiness == Steadiness.OPTICAL && !v.offer.optical) ". This lens has none." else ".")
             }
-            Choices("Noise Reduction", VideoDenoise.entries.map { it.label }, p.denoise.ordinal) { set(p.copy(denoise = VideoDenoise.entries[it])) }
+            if (!v.isRecording) {
+                Choices("Noise Reduction", VideoDenoise.entries.map { it.label }, p.denoise.ordinal) { set(p.copy(denoise = VideoDenoise.entries[it])) }
+                if (p.denoise != VideoDenoise.OFF) Note("Runs after the recording, in the background. The clean copy replaces the original once it is finished and checked.")
+                val cleaning by vm.engine.cleaner.state.collectAsStateWithLifecycle()
+                cleaning?.let { c ->
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Text("Reducing noise: ${(c.progress * 100).toInt()}%" + if (c.waiting > 1) ", ${c.waiting - 1} waiting" else "", Modifier.weight(1f), XPanTheme.amber, 12.sp, fontWeight = FontWeight.SemiBold)
+                        Choice("Keep as recorded", false, vm.engine.cleaner::skip)
+                    }
+                }
+            }
             Switch("Focus tracking", "Follows faces, or what you tap", p.tracking) { set(p.copy(tracking = it)) }
             if (!v.isRecording) {
                 Switch("Wind filter", "Cuts low rumble from the sound", p.lowCut) { set(p.copy(lowCut = it)) }
@@ -184,7 +222,8 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
             }
             if (!v.isRecording && plan != null) {
                 val size = plan.size ?: VideoSize.HD
-                val bits = { q: Double -> VideoEncoder.bits(plan, size.long, size.short, q) }
+                val film = plan.cut?.film ?: Pixels(size.long, size.short)
+                val bits = { q: Double -> VideoEncoder.bits(plan, film.long, film.short, q) }
                 LabeledSlider("Bitrate", p.bitrate, VideoPlan.BITRATES, { "${(bits(it) / 1e6).roundToInt()} Mb" }) { q -> set(p.copy(bitrate = if (abs(q - 1) < 0.06) 1.0 else q)) }
                 Note("${if (p.bitrate == 1.0) "Recommended. " else ""}Megabits a second. Ten minutes take about ${String.format(Locale.US, "%.1f", bits(p.bitrate) * 600.0 / 8e9)} GB.")
             }
@@ -201,17 +240,65 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
                 Note("Slide for more or less. Shapes are behind the ƒ button on the picture. Needs a fast phone.")
                 val signed = { x: Double -> String.format(Locale.US, "%+.0f", x * 100) }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text("Skin and Surroundings", Modifier.weight(1f), Color.White, 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Skin and Scene", Modifier.weight(1f), Color.White, 12.sp, fontWeight = FontWeight.SemiBold)
                     if (p.grades) Choice("Reset", false) { set(p.withoutGrades()) }
                 }
                 LabeledSlider("Natural Skin", p.skinProtect, 0.0..1.0, { "${(it * 100).toInt()}%" }) { set(p.copy(skinProtect = it)) }
                 LabeledSlider("Skin Warmth", p.skinWarmth, -1.0..1.0, signed) { set(p.copy(skinWarmth = it)) }
                 LabeledSlider("Skin Light", p.skinLight, -1.0..1.0, signed) { set(p.copy(skinLight = it)) }
-                LabeledSlider("Surroundings Light", p.surroundingsLight, -1.0..1.0, signed) { set(p.copy(surroundingsLight = it)) }
-                LabeledSlider("Surroundings Colour", p.surroundingsColour, -1.0..1.0, signed) { set(p.copy(surroundingsColour = it)) }
+                LabeledSlider("Scene Light", p.surroundingsLight, -1.0..1.0, signed) { set(p.copy(surroundingsLight = it)) }
+                LabeledSlider("Scene Colour", p.surroundingsColour, -1.0..1.0, signed) { set(p.copy(surroundingsColour = it)) }
             }
         }
     }
+
+/** What the screen shows of a log or HLG film. */
+@Composable
+private fun ViewLutChoice(vm: CameraViewModel, p: VideoParams, curve: VideoCurve, recording: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var own by remember { mutableStateOf(emptyList<OwnLut>()) }
+    LaunchedEffect(Unit) { own = withContext(Dispatchers.IO) { ViewLuts.all(context) } }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val lut = withContext(Dispatchers.IO) { ViewLuts.add(context, uri) }
+                own = withContext(Dispatchers.IO) { ViewLuts.all(context) }
+                vm.videoSettings.set(vm.videoSettings.params.value.copy(viewAssist = true, view = lut.id))
+                vm.show("The screen shows “${lut.label}”")
+            } catch (e: IOException) {
+                vm.show(e.message ?: "The LUT could not be read")
+            }
+        }
+    }
+    val fixed = listOf(null to "Flat", ViewLuts.NEUTRAL to "Rec.709", ViewLuts.STRONG to "Contrast", ViewLuts.LOOK to "My Look")
+    val all = fixed + own.map { it.id to it.label }
+    val now = if (!p.viewAssist) 0 else all.indexOfFirst { it.first == p.view }.coerceAtLeast(1)
+    Choices("On the Screen", all.map { it.second }, now) { i -> vm.videoSettings.set(all[i].first?.let { p.copy(viewAssist = true, view = it) } ?: p.copy(viewAssist = false)) }
+    Note(if (now >= fixed.size) "Your LUT has to be made for ${curve.short}. The film stays ungraded." else "Only on the screen: the film stays ungraded.")
+    if (recording) return
+    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+        // Android knows no type for .cube files, so every file must be offered
+        Choice("Add .cube", false) { pick.launch(arrayOf("*/*")) }
+        if (now >= fixed.size) Choice("Remove “${all[now].second}”", false) {
+            scope.launch {
+                withContext(Dispatchers.IO) { ViewLuts.remove(context, all[now].first!!) }
+                vm.videoSettings.set(vm.videoSettings.params.value.copy(view = ViewLuts.NEUTRAL))
+                own = withContext(Dispatchers.IO) { ViewLuts.all(context) }
+            }
+        }
+        if (curve.isLog) Choice("Save LUTs for editing", false) {
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { ViewLuts.export(context, curve) }
+                    vm.show("${curve.short} to Rec.709 saved to Download/Auri", 4_000)
+                } catch (e: IOException) {
+                    vm.show(e.message ?: "The LUTs could not be saved")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun Note(text: String) = Text(text, color = white(0.5f), fontSize = 11.sp, lineHeight = 14.sp)

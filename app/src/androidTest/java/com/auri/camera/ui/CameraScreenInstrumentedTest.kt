@@ -240,6 +240,15 @@ class CameraScreenInstrumentedTest {
         waitFor { vm.engine.video.value.plan != null }
         waitFor { hand.sees("Record") }
         shot("video_1", 2_500)
+        hand.tap("Aspect ratio")
+        waitFor { hand.sees("2.39:1 · Cinema") }
+        shot("video_1_shapes", 500)
+        hand.tap("2.39:1 · Cinema")
+        for (shape in listOf(com.auri.camera.video.VideoShape.SCOPE, com.auri.camera.video.VideoShape.XPAN, com.auri.camera.video.VideoShape.POST, com.auri.camera.video.VideoShape.SENSOR)) {
+            if (shape != com.auri.camera.video.VideoShape.SCOPE) onMain { vm.videoSettings.set(vm.videoSettings.params.value.copy(shape = shape)) }
+            waitFor(20_000) { vm.engine.video.value.plan?.shape == shape }
+            shot("video_1_shape_${shape.name.lowercase()}", 2_000)
+        }
         hand.tap("Background blur")
         waitFor { vm.sheet == CameraViewModel.Sheet.APERTURE }
         hand.tap("OFF")
@@ -254,6 +263,11 @@ class CameraScreenInstrumentedTest {
         onMain { vm.videoSettings.set(vm.videoSettings.params.value.copy(curve = com.auri.camera.video.VideoCurve.S_LOG3, denoise = com.auri.camera.video.VideoDenoise.OFF)) }
         waitFor { vm.engine.video.value.plan?.curve == com.auri.camera.video.VideoCurve.S_LOG3 }
         shot("video_3_log", 1_500)
+        repeat(3) { instrumentation.uiAutomation.executeShellCommand("input swipe 360 900 360 1450 300").close(); Thread.sleep(900) }
+        shot("video_3_luts", 500)
+        waitFor { hand.sees("My Look") }
+        hand.tap("My Look")
+        waitFor { vm.videoSettings.params.value.view == com.auri.camera.video.ViewLuts.LOOK }
         onMain { vm.closeSheet() }
         waitFor { !hand.sees("Stabilisation: Standard") }
         hand.tap("Record")

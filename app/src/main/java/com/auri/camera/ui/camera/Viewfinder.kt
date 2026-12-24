@@ -117,7 +117,8 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
     val grid by vm.settings.showGrid.collectAsStateWithLifecycle()
     val level by vm.settings.showLevel.collectAsStateWithLifecycle()
     val chosen by vm.settings.body.collectAsStateWithLifecycle()
-    val body = if (vm.isVideo) CaptureBody.RATIO_169 else chosen
+    val film by vm.videoSettings.params.collectAsStateWithLifecycle()
+    val body = if (vm.isVideo) film.shape.body ?: CaptureBody.RATIO_169 else chosen
     Box(Modifier.size(width, height)) {
         if (status.hasPermission) Live(engine) else PermissionPanel(status, onAskPermission) { vm.open(CameraViewModel.Page.LAB) }
         Pictures(vm, capturing)

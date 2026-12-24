@@ -102,7 +102,7 @@ internal class VideoStage(
         override fun bands(clock: FrameClock, shape: FrameShape, ahead: Long) = (if (usesGyro) gyroPath else seen).bands(clock, shape, ahead)
     }
     private val usesGyro get() = trustGyro && gyro.frequency > 80
-    private val renderer = VideoRenderer(gpu, ImagePipeline.getInstance(app), plan, camera.front, camera.sensorOrientation, path, budget())
+    private val renderer = VideoRenderer(app, gpu, ImagePipeline.getInstance(app), plan, camera.front, camera.sensorOrientation, path, budget())
     private val follower = SubjectFollower(onSubject = onSubject)
     private var recording: Recording? = null
 
@@ -199,7 +199,7 @@ internal class VideoStage(
 
     /** In the dark a camera may take longer for each frame, which says nothing about what it can do. */
     private fun checkSpeed() {
-        if (isSlow || plan.fps <= 30 || frames < SETTLING * 2 || recording != null) return
+        if (isSlow || plan.fps <= 30 && !plan.whole || frames < SETTLING * 2 || recording != null) return
         if (every < 1.25e9 / plan.fps || newest.exposure > every * 0.7) return
         isSlow = true
         onSlow((1e9 / every).roundToInt())
@@ -240,10 +240,7 @@ internal class VideoStage(
     }
 
     private fun shed(l: FrameLook) {
-        if (l.video.denoise != VideoDenoise.OFF && !renderer.skipDenoise) {
-            renderer.skipDenoise = true
-            onNote("Noise reduction paused so that no frame is lost")
-        } else if (plan.source == null && (l.video.grades || l.video.aperture.enabled) && !renderer.skipPortrait) {
+        if (plan.source == null && (l.video.grades || l.video.aperture.enabled) && !renderer.skipPortrait) {
             renderer.skipPortrait = true
             onNote("Blur and portrait paused so that no frame is lost")
         }
@@ -251,13 +248,11 @@ internal class VideoStage(
 
     /** The settings changed: what was switched off gets another chance. */
     fun tryAgain() {
-        renderer.skipDenoise = false
         renderer.skipPortrait = false
     }
 
     /** The phone is hot. */
     fun relax() {
-        renderer.skipDenoise = true
         renderer.skipPortrait = true
     }
 
@@ -274,8 +269,8 @@ internal class VideoStage(
     val failure: Exception? get() = recording?.encoder?.failure ?: renderer.failure
     fun lengthNs() = recording?.timeline?.length(SystemClock.elapsedRealtimeNanos()) ?: 0L
 
-    /** [width] x [height]: the camera's stream, as the sensor lies. [rotation]: clockwise turn that puts it upright. */
-    suspend fun start(width: Int, height: Int, rotation: Int, lowCut: Boolean, quality: Double = 1.0) = withContext(Dispatchers.IO) {
+    /** [film]: its size, as the sensor lies. [rotation]: clockwise turn that puts it upright. */
+    suspend fun start(film: Pixels, rotation: Int, lowCut: Boolean, quality: Double = 1.0) = withContext(Dispatchers.IO) {
         check(recording == null)
         val microphone = SoundRecorder.open(app)
         var file: MovieFile? = null
@@ -283,7 +278,7 @@ internal class VideoStage(
         var sound: SoundRecorder? = null
         try {
             file = MovieFile(app, if (microphone != null) 2 else 1, rotation)
-            encoder = VideoEncoder(plan, width and 1.inv(), height and 1.inv(), file, quality)
+            encoder = VideoEncoder(plan, film.long and 1.inv(), film.short and 1.inv(), file, quality)
             encoder.start()
             val timeline = Timeline(SystemClock.elapsedRealtimeNanos())
             val surface = encoder.surface
@@ -325,7 +320,7 @@ internal class VideoStage(
 
     /** For the hardware report. */
     fun describe(): String = buildString {
-        append("${plan.size?.label ?: "small"} ${plan.fps} fps · ${plan.curve.short}")
+        append("${plan.size?.label ?: "small"} ${plan.shape.label}${plan.cut?.let { " ${it.film.long}×${it.film.short} from ${it.stream.long}×${it.stream.short}" }.orEmpty()} ${plan.fps} fps · ${plan.curve.short}")
         plan.source?.let { append(" from ${it.name.lowercase()}, light ×${"%.2f".format(java.util.Locale.US, lightLevel)}") }
         append(if (plan.maker) " · maker's stabilisation" else if (!plan.ownSteady) "" else if (usesGyro) " · gyro ${gyro.frequency.toInt()}/s, ${if (settled) "${delay / 1_000_000} ms" else "not compared yet"}" else " · picture movement")
         append(" · frame every ${every / 1_000_000} ms, $lost of ${frames + lost} lost, ${work.roundToInt()} ms work")

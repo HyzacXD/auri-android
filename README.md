@@ -11,7 +11,7 @@
 - **HQ, HQ RAW and Ultra Pixel:** several frames merged for more detail. Ultra Pixel merges RAW frames into a photo of twice the width and height where the lens offers RAW.
 - **Night:** a merged stack, cleaned by a neural network on the NPU, the GPU or the processor, whichever works on the phone.
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
-- **Video (beta):** up to 4K and 60 fps with your look, or as S-Log3, V-Log, Apple Log, LogC3 and HLG, in 10 bits where the phone allows it. With stabilisation, noise reduction, focus tracking and portrait video.
+- **Video (beta):** up to 4K and 60 fps with your look, or as S-Log3, V-Log, Apple Log, LogC3 and HLG, in 10 bits where the phone allows it, in seven shapes from 65:24 to 4:5. With stabilisation, noise reduction after the recording, LUTs for the screen and for editing, focus tracking and portrait video.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.
 - **Light:** Authentic Lighting keeps natural light and shadow; Ultra HDR lets highlights glow on HDR screens (Android 14 or later).
 - **RAW:** Process Zero, HQ RAW, or RAW HDR+ for every photo (Settings → Advanced), with an optional DNG.
