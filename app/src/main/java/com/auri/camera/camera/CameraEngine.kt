@@ -722,7 +722,11 @@ class CameraEngine(
         mode = to
         // At once: a shutter press right behind this must find the camera restarting and wait for it.
         // A long exposure that is still being finished needs the viewfinder thread, not the camera
-        if (streams) restart()
+        if (streams) {
+            // The new session starts with continuous focus; a point tapped before would also keep the tracking from starting
+            focus.clear()
+            restart()
+        }
         if (to == CaptureMode.UP) tryFullRes()
     }
 

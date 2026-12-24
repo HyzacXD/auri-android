@@ -204,6 +204,19 @@ class VideoRecordingInstrumentedTest {
         assertTrue("still recorded", v.frames >= 3)
     }
 
+    @Test
+    fun aPointTappedForPhotosDoesNotHoldTheVideo() {
+        engine.start()
+        await("camera", 25_000, engine.status) { it.isRunning }
+        engine.tapToFocus(500f, 500f, 1_000f, 1_000f)
+        await("tap", 5_000, engine.focusUi) { it.isTapActive }
+        begin(quick.copy(tracking = true))
+        assertEquals(false, engine.focusUi.value.isTapActive)
+        engine.follow(600f, 500f, 1_000f, 1_000f)
+        val s = await("subject", 20_000, engine.video) { it.subject != null }.subject!!
+        assertTrue("chosen by the tap: $s", s.chosen && s.box.contains(0.6f, 0.5f))
+    }
+
     /** Another app, a call, the home button: what was filmed stays. */
     @Test
     fun leavingTheAppSavesTheRecording() {
