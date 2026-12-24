@@ -55,7 +55,7 @@ Open, on the phone: time per depth estimate (1.7 s on the emulator), then decide
 - Neon Trails, Silky Water and Moving Crowd take a normal photo first. Its fine detail is laid over what stood still, so the result has the photo's size.
 - Night watches the viewfinder for 0.4 s: a calm hand gets up to 1/3 s, a tripod up to 1 s, moving people as little as 1/40 s. iOS goes by zoom and light only.
 - After a RAW merge the noise reduction knows how many frames count at each spot, so moved things are not left noisier.
-- "Zero Shutter Lag" (Settings, Advanced, off) lets the phone answer with a picture from the moment of the press.
+- **Zero shutter lag** (the bolt in the corner of the viewfinder) lets the phone answer with a picture from the moment of the press. It is there only where it changes the photo, and off after every start.
 - Beyond an aligned frame's border its edge pixels repeat in all modes; iOS adds black there for Star Trails and Starry Sky.
 - The classic denoiser runs in strips of 1024 rows; its 256x256 probe samples plainly where Core Graphics filters in an undocumented way.
 - As on iOS the classic denoiser smooths detail of 2-3 px inside lamps.

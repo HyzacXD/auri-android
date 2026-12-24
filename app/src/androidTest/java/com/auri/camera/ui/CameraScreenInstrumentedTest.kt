@@ -206,6 +206,30 @@ class CameraScreenInstrumentedTest {
     }
 
     @Test
+    fun zeroShutterLagIsSwitchedInTheViewfinderAndForgotten() {
+        val engine = (context.applicationContext as com.auri.camera.AuriApplication).camera
+        engine.zeroLagForTest = true
+        launch()
+        shot("zero_lag_off")
+        hand.tap("Zero Shutter Lag")
+        waitFor { settings.zeroShutterLag.value }
+        assertNull("the button is no point to focus on", vm.focusPoint)
+        shot("zero_lag_on")
+        hand.tap("Shutter")
+        waitFor(60_000) { vm.library.assets.value.size == 1 }
+        onMain { vm.toggle(com.auri.camera.model.CaptureMode.NIGHT) }
+        waitFor { !hand.sees("Zero Shutter Lag") }
+        onMain { vm.toggle(com.auri.camera.model.CaptureMode.NIGHT) }
+        waitFor { hand.sees("Zero Shutter Lag") }
+        settings.setBody(CaptureBody.XPAN)
+        shot("zero_lag_xpan", 1_500)
+        activity.close()
+        launch()
+        assertFalse("off again after a restart", settings.zeroShutterLag.value)
+        engine.zeroLagForTest = false
+    }
+
+    @Test
     fun viewfinderFocusZoomAndShutter() {
         launch()
         val picture = shot("camera_photo")

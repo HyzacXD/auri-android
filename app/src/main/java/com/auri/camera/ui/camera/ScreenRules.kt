@@ -1,8 +1,11 @@
 package com.auri.camera.ui.camera
 
+import com.auri.camera.camera.CameraStatus
+import com.auri.camera.camera.FlashMode
 import com.auri.camera.camera.LensStop
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
+import com.auri.camera.model.NormalAlgo
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.log2
@@ -54,6 +57,11 @@ object ScreenRules {
     fun timerAfterDrag(start: Double, up: Float): Double = (start + up / 18.0).roundToInt().coerceIn(1, 10).toDouble()
 
     fun isHq(m: CaptureMode) = m == CaptureMode.HQ || m == CaptureMode.HQ_RAW || m == CaptureMode.UP
+
+    /** Whether the zero shutter lag switch changes anything. Fast and photos made from RAW always ask for it; flash and manual exposure rule it out. */
+    fun offersZeroLag(m: CaptureMode, algo: NormalAlgo, s: CameraStatus, autoExposure: Boolean) =
+        m == CaptureMode.NORMAL && s.canZeroLag && (algo == NormalAlgo.HARDWARE_ISP || !s.hasRaw) && s.flash != FlashMode.ON && autoExposure
+
     fun isStandard(m: CaptureMode) = m == CaptureMode.NORMAL || m == CaptureMode.FAST
 
     /** The seconds shown while the timer runs, rounded up so that it ends at 1. */

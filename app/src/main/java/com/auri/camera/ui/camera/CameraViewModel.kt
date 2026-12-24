@@ -137,6 +137,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             s.customDeviceName, s.customSubtitle, s.masterLensLabel, aperture.params, catalog.version,
             snapshotFlow { Triple(mode, palette, adjust) }
         )
+        // The process may outlive the app's screen, and with it the settings
+        s.setZeroShutterLag(false)
         sync()
         viewModelScope.launch { merge(*look.toTypedArray()).collect { sync() } }
         viewModelScope.launch(Dispatchers.IO) { s.useNpu.collect { if (Npu.allow(auri, it)) tryNpuLater() } }
@@ -429,6 +431,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val next = if (s.normalAlgo.value == NormalAlgo.HARDWARE_ISP) NormalAlgo.PROCESS_ZERO else NormalAlgo.HARDWARE_ISP
         s.setNormalAlgo(next)
         show("Capture Engine: ${next.label}")
+    }
+
+    fun toggleZeroLag() {
+        sounds.tick()
+        val on = !s.zeroShutterLag.value
+        s.setZeroShutterLag(on)
+        show(if (on) "Zero Shutter Lag: the moment you press" else "Zero Shutter Lag: Off")
     }
 
     fun nextLeicaStyle() {

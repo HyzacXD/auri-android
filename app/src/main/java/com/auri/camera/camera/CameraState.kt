@@ -29,6 +29,8 @@ data class CameraStatus(
     val hasFlash: Boolean = false,
     val canFocusManually: Boolean = false,
     val canExposeManually: Boolean = false,
+    /** The camera can answer with a picture from the moment of the press, and leaves the choice to the app. */
+    val canZeroLag: Boolean = false,
     val maxPhotoMP: Int = 12
 )
 

@@ -87,7 +87,8 @@ class AppSettings(
     private val _nightSeconds: MutableStateFlow<Int>
     val nightSeconds: StateFlow<Int> get() = _nightSeconds.asStateFlow()
 
-    private val _zeroShutterLag: MutableStateFlow<Boolean>
+    /** Not kept: every start of the app begins without it. */
+    private val _zeroShutterLag = MutableStateFlow(false)
     val zeroShutterLag: StateFlow<Boolean> get() = _zeroShutterLag.asStateFlow()
 
     private val _nightAiDenoise: MutableStateFlow<Boolean>
@@ -220,7 +221,6 @@ class AppSettings(
         _updateChannel = MutableStateFlow(UpdateChannel.entries.firstOrNull { it.name == prefs.getString(KEY_UPDATE_CHANNEL, null) } ?: UpdateChannel.MAIN)
         _updateNoticeSeen = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_NOTICE, false))
         _useNpu = MutableStateFlow(prefs.getBoolean(KEY_USE_NPU, true))
-        _zeroShutterLag = MutableStateFlow(prefs.getBoolean(KEY_ZERO_SHUTTER_LAG, false))
         _nightAiDenoise = MutableStateFlow(prefs.getBoolean(KEY_NIGHT_AI_DENOISE, true))
         _nightAiDenoiseAmount = MutableStateFlow(readDouble(prefs, KEY_NIGHT_AI_DENOISE_AMT, 0.85))
         _longExpMode = MutableStateFlow(
@@ -369,7 +369,6 @@ fun setHasCompletedTour(value: Boolean) {
 
     fun setZeroShutterLag(value: Boolean) {
         _zeroShutterLag.value = value
-        prefs.edit().putBoolean(KEY_ZERO_SHUTTER_LAG, value).apply()
     }
 
     fun setNightAiDenoise(value: Boolean) {
@@ -528,7 +527,6 @@ fun setHasCompletedTour(value: Boolean) {
         const val KEY_LENS_FX = "lens_fx"
         const val KEY_NORMAL_ALGO_V2 = "normal_algo_v2"
         const val KEY_NIGHT_SECS = "night_secs"
-        const val KEY_ZERO_SHUTTER_LAG = "zero_shutter_lag"
         const val KEY_NIGHT_AI_DENOISE = "night_ai_denoise"
         const val KEY_NIGHT_AI_DENOISE_AMT = "night_ai_denoise_amt"
         const val KEY_LONG_EXP_MODE_V2 = "long_exp_mode_v2"

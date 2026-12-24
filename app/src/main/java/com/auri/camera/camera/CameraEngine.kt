@@ -396,6 +396,10 @@ class CameraEngine(
         ).distinct()
     }
 
+    /** The emulator's camera has no zero shutter lag. */
+    @Volatile
+    internal var zeroLagForTest = false
+
     private fun running(l: Lens, r: LensRoute, t: CameraTraits) {
         if (route?.camera?.id != r.camera.id) focus.clear()
         lens = l
@@ -406,7 +410,8 @@ class CameraEngine(
         _status.update {
             it.copy(
                 isRunning = true, problem = null, hasFlash = t.hasFlash, canFocusManually = t.info.hasManualSensor && t.info.nearestFocus > 0,
-                canExposeManually = t.info.hasManualSensor, maxPhotoMP = ((fullRoutes().firstOrNull()?.full?.size ?: t.jpegSize)?.let { s -> s.width * s.height / 1e6 } ?: 12.0).roundToInt(),
+                canExposeManually = t.info.hasManualSensor, canZeroLag = zeroLagForTest || t.supports(CaptureRequest.CONTROL_ENABLE_ZSL) && !PhoneQuirks.current.ownProcessing,
+                maxPhotoMP = ((fullRoutes().firstOrNull()?.full?.size ?: t.jpegSize)?.let { s -> s.width * s.height / 1e6 } ?: 12.0).roundToInt(),
                 lensTag = if (it.macro) PhysicalLensKind.MACRO.rawValue else l.kind.rawValue
             )
         }

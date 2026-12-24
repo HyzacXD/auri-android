@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
@@ -93,6 +94,7 @@ import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.DeviceCaptureOrientation
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.LocalUiFeedback
+import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
 import com.auri.camera.ui.overlay.FilmDevelopOverlay
 import com.auri.camera.ui.overlay.HqOverlay
@@ -127,6 +129,8 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
             if (!capturing) EvSlider(
                 vm.manual.ev, Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(48.dp, minOf(168.dp, height * 0.65f))
             ) { vm.change(vm.manual.copy(ev = it)) }
+            // The zoom readout needs this place in the narrow XPAN picture
+            if (!capturing && !(body.isXPan && vm.zoomHud)) ZeroLagButton(vm, status, Modifier.align(Alignment.BottomEnd))
         }
         ZoomHud(vm, Modifier.align(Alignment.BottomCenter))
         IntroLabel(vm, Modifier.align(Alignment.BottomCenter))
@@ -136,6 +140,25 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
                 Color.White, 12.sp, fontWeight = FontWeight.SemiBold
             )
         }
+    }
+}
+
+/** Zero shutter lag, only where it changes the photo. */
+@Composable
+private fun ZeroLagButton(vm: CameraViewModel, status: CameraStatus, modifier: Modifier) {
+    val algo by vm.settings.normalAlgo.collectAsStateWithLifecycle()
+    val on by vm.settings.zeroShutterLag.collectAsStateWithLifecycle()
+    if (!ScreenRules.offersZeroLag(vm.mode, algo, status, vm.manual.isAutoExposure)) return
+    Box(
+        modifier.semantics {
+            contentDescription = "Zero Shutter Lag"
+            stateDescription = if (on) "on" else "off"
+        }.size(48.dp).tap(onClick = vm::toggleZeroLag), Alignment.Center
+    ) {
+        Icon(
+            Icons.Filled.Bolt, null, Modifier.size(32.dp).background(Color.Black.copy(alpha = if (on) 0.45f else 0.22f), CircleShape).padding(6.dp),
+            if (on) XPanTheme.amber.copy(alpha = 0.95f) else white(0.55f)
+        )
     }
 }
 

@@ -1,11 +1,16 @@
 package com.auri.camera.ui
 
 import com.auri.camera.audio.Synth
+import com.auri.camera.camera.CameraStatus
+import com.auri.camera.camera.FlashMode
 import com.auri.camera.camera.LensStop
 import com.auri.camera.camera.PhysicalLensKind
 import com.auri.camera.model.CaptureBody
+import com.auri.camera.model.CaptureMode
+import com.auri.camera.model.NormalAlgo
 import com.auri.camera.ui.camera.ScreenRules
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +27,18 @@ class ScreenRulesTest {
             assertTrue("$b in $w x $h: $vw x $vh", vw in 1f..w && vh in 1f..h)
             assertEquals("$b in $w x $h", b.aspectRatio, vh / vw, 0.01f)
         }
+    }
+
+    @Test
+    fun zeroLagIsOfferedOnlyWhereItChangesThePhoto() {
+        val s = CameraStatus(canZeroLag = true, hasRaw = true)
+        fun offers(m: CaptureMode = CaptureMode.NORMAL, a: NormalAlgo = NormalAlgo.HARDWARE_ISP, status: CameraStatus = s, auto: Boolean = true) =
+            ScreenRules.offersZeroLag(m, a, status, auto)
+        assertEquals(listOf(CaptureMode.NORMAL), CaptureMode.entries.filter { offers(it) })
+        assertEquals(listOf(NormalAlgo.HARDWARE_ISP), NormalAlgo.entries.filter { offers(a = it) })
+        assertTrue("without RAW the phone processes the photo", offers(a = NormalAlgo.RAW_HDR, status = s.copy(hasRaw = false)))
+        assertTrue("the torch is no flash", offers(status = s.copy(flash = FlashMode.TORCH)))
+        assertFalse(offers(status = s.copy(flash = FlashMode.ON)) || offers(status = s.copy(canZeroLag = false)) || offers(auto = false))
     }
 
     @Test

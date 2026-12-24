@@ -162,10 +162,6 @@ fun SettingsScreen(
                     "Use Neural Chip (NPU)", settings.useNpu, settings::setUseNpu,
                     detail = "Turn off if Night or Aperture is slow or looks wrong. The graphics chip or the processor takes over."
                 )
-                Toggle(
-                    "Zero Shutter Lag", settings.zeroShutterLag, settings::setZeroShutterLag,
-                    detail = "Photo mode shows the moment you press, not the one just after. Some phones process such photos less."
-                )
                 Choice("Capture Engine", settings.normalAlgo, NormalAlgo.entries, { it.label }, settings::setNormalAlgo)
             }
             Section("SYSTEM") {
