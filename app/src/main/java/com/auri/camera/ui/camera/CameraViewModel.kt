@@ -54,7 +54,7 @@ import kotlinx.coroutines.withContext
 
 /** State and choreography of the camera screen (`GCamCameraView`). Main thread. */
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
-    enum class Sheet { FILTER, PRO, MORE, APERTURE }
+    enum class Sheet { FILTER, PRO, MORE, APERTURE, VIDEO }
     enum class Page { SETTINGS, FRAMES, LOOKS, LAB, UPDATE }
 
     val settings = AppSettings.shared
@@ -63,6 +63,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     val sounds = (app as AuriApplication).sounds
     val engine = (app as AuriApplication).camera
     val aperture = ApertureSettings(app.getSharedPreferences("aperture", Context.MODE_PRIVATE))
+    val videoSettings = VideoSettings(app.getSharedPreferences("video", Context.MODE_PRIVATE)) { engine.videoParams = it }
 
     var mode by mutableStateOf(CaptureMode.NORMAL)
         private set
@@ -129,6 +130,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     val isLocked: Boolean get() = onLocked != null
 
     private val s get() = settings
+    val isVideo: Boolean get() = mode == CaptureMode.VIDEO
+    private val isRecording get() = engine.video.value.isRecording
+    var askedForSound = false
     val isPhoto: Boolean get() = ScreenRules.isStandard(mode) && !s.body.value.isXPan
 
     init {
@@ -143,6 +147,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { merge(*look.toTypedArray()).collect { sync() } }
         viewModelScope.launch(Dispatchers.IO) { s.useNpu.collect { if (Npu.allow(auri, it)) tryNpuLater() } }
         viewModelScope.launch { engine.toasts.collect { show(it) } }
+        viewModelScope.launch {
+            engine.videos.collect { v ->
+                val length = ScreenRules.clock(v.seconds)
+                if (isLocked) show("Video saved · $length") else show("Saved to Movies/Auri · $length · Tap to play", 5_000) { play(v.uri) }
+            }
+        }
         viewModelScope.launch { s.longExpMode.drop(1).collect { engine.longExposureSceneChanged() } }
         viewModelScope.launch {
             engine.status.map { it.lensTag to it.isFront }.distinctUntilChanged().drop(1).collect {
@@ -190,6 +200,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             // The process's camera may still be set up for another screen
             engine.handleModeChanged(mode, manual)
             engine.applyManualParams(manual)
+            videoSettings.use()
             sync()
         }
         engine.start()
@@ -384,12 +395,24 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    private fun play(uri: android.net.Uri) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            auri.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            show("No app here plays videos")
+        }
+    }
+
     // --- modes and settings
 
     private fun change(m: CaptureMode) {
         if (m == mode) return
         if (engine.capture.value.let { it.isCapturing && !stopsOnShutter(it) }) return
+        if (isRecording) return show("Stop the recording first")
         mode = m
+        if (m == CaptureMode.VIDEO) videoSettings.use()
         stopTimer()
         if (Settings.Global.getFloat(auri.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f) m.intro?.let(engine::playIntro)
         engine.handleModeChanged(m, manual)
@@ -398,6 +421,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A tab at the bottom; the tab of the current special mode leads back. */
     fun selectTab(m: CaptureMode, body: CaptureBody = s.body.value) {
+        if (isRecording) return show("Stop the recording first")
         sounds.tick()
         s.setBody(body)
         change(if (m == mode) CaptureMode.NORMAL else m)
@@ -506,6 +530,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun open(p: Page) {
+        if (isRecording) return show("Stop the recording first")
         stopTimer()
         shutterUp(cancelled = true)
         sheet = null
@@ -551,6 +576,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         if (engine.focusUi.value.isLocked) {
             unlock()
             show("AF-C Continuous Resumed")
+            return
+        }
+        if (isVideo && videoSettings.params.value.tracking) {
+            clearFocus()
+            val subject = engine.video.value.subject
+            // A tap on the chosen subject lets go of it
+            if (subject != null && subject.chosen && subject.box.contains(p.x / width, p.y / height)) engine.stopFollowing() else engine.follow(p.x, p.y, width, height)
             return
         }
         aim(p, width, height)
@@ -693,6 +725,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startOrStopTimer() {
         if (timerLeft != null) return stopTimer()
+        // The lever replaces the shutter, so it must also end a recording
+        if (isRecording) return engine.triggerCapture(mode)
         if (engine.capture.value.isCapturing) {
             // The lever replaces the shutter, so it must also end what runs
             if (stopsOnShutter(engine.capture.value)) engine.triggerCapture(mode)

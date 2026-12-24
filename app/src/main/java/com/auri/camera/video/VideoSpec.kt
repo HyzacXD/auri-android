@@ -38,6 +38,7 @@ data class VideoParams(
     val lowCut: Boolean = false,
     val portrait: Boolean = false,
     val bokeh: Boolean = true,
+    val fStop: Double = 2.8,
     /** 0..1: how much of the look stays off the skin. */
     val skinProtect: Double = 0.5,
     /** -1..1 */
@@ -73,6 +74,10 @@ data class VideoPlan(
     val margin: Double
 ) {
     val ownSteady get() = margin > 0
+
+    /** Place in the steady picture of a point (0..1) of the camera's frame, and back. Without the correction of the moment. */
+    fun inView(v: Float) = ((v - margin) / (1 - 2 * margin)).toFloat()
+    fun inFrame(v: Float) = (margin + v * (1 - 2 * margin)).toFloat()
 
     companion object {
         /** [encodes10]: the phone has an encoder for 10-bit HEVC that takes pictures from the GPU. */

@@ -140,3 +140,15 @@ emulator computes everything in 32 bits. A simulation with every operation round
 
 - Reported by other camera apps, not yet confirmed with Auri: these phones lock hidden cameras and may refuse or hang on forced processing settings. Auri therefore uses only listed cameras there, reaches other lenses through the zoom of the main camera, leaves processing of single photos to the phone, and goes on to another camera when a session shows no picture (`PhoneQuirks.kt`).
 - On every phone, a camera that is still busy is asked again before Auri does without RAW, and a refused photo is taken once more with plain settings.
+
+## Video mode (Android only)
+
+iOS Auri has no video. Everything in `video/` is new; the reasons for the main choices:
+
+- **One camera stream.** Viewfinder, focus tracking and file use the same frame, so the screen shows what is recorded.
+- **Noise.** Each frame is merged with the clean picture so far (`VideoDenoiser`): block search, then a blend that trusts the past only within the measured noise. The search runs in the clean picture, not in the last frame: errors of 0.05 pixel a frame would otherwise add up and undo half of the gain.
+- **Stabilisation.** The maker's own up to 30 frames a second, else Auri's: gyroscope, corrected row by row, after Karpenko et al. (2011). Whether gyroscope and camera fit together is measured in the viewfinder; where they do not, the movement of the picture is used. A recorded frame waits up to 0.4 s, so the path knows what the hand does next. Optical stabilisation stays on beside it only if the camera reports how the lens moves.
+- **Log.** From the 10-bit HLG stream where camera and encoder have one, else from 8 bits with a tone curve of our own that can be undone exactly, one stop darker for the highlights. Files carry BT.709 tags, as there is no tag for log. Looks rest in log and HLG.
+- **Portrait.** The person mask of ML Kit and the hue of skin, not a skin network: the free ones have no clear licence.
+- **When the phone cannot keep up**, noise reduction pauses first, then portrait. Frames come before both.
+- **Front camera** films are saved as others see the person, not mirrored like the viewfinder.

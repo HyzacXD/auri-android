@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -90,6 +91,7 @@ import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.LocalUiFeedback
 import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
+import com.auri.camera.video.VideoCurve
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -109,11 +111,12 @@ internal fun Dock(vm: CameraViewModel, width: Dp, bottom: Dp, modifier: Modifier
         val menu = ScreenRules.isHq(vm.mode) || vm.mode == CaptureMode.LONG_EXP
         val body by vm.settings.body.collectAsStateWithLifecycle()
         val aperture = !menu && ScreenRules.isStandard(vm.mode) && !body.isXPan
-        LensBar(vm, room - 12.dp - if (menu) 116.dp else if (aperture) 92.dp else 0.dp)
+        LensBar(vm, room - 12.dp - if (menu) 116.dp else if (vm.isVideo) 104.dp else if (aperture) 92.dp else 0.dp)
         Box(Modifier.alpha(if (vm.dialOpen) 0.01f else if (menu && capturing) 0.45f else 1f)) {
             val enabled = !vm.dialOpen && !capturing
             if (ScreenRules.isHq(vm.mode)) HqMenu(vm, enabled)
             else if (menu) SceneMenu(vm, enabled)
+            else if (vm.isVideo) VideoButton(vm, !vm.dialOpen)
             else if (aperture) Box(Modifier.beacon(vm.tour == TourStep.APERTURE && vm.sheet == null, 20.dp)) { ApertureButton(vm, !vm.dialOpen) }
         }
     }
@@ -173,12 +176,13 @@ private fun Album(vm: CameraViewModel, capturing: Boolean) {
 private fun Shutter(vm: CameraViewModel, capturing: Boolean) {
     val c by remember { vm.engine.capture.map { it.isBurst to it.burstCount }.distinctUntilChanged() }.collectAsStateWithLifecycle(false to 0)
     val (burst, count) = c
-    val stop = capturing && (vm.mode == CaptureMode.NIGHT || vm.mode == CaptureMode.LONG_EXP)
+    val filming by remember { vm.engine.video.map { it.isRecording }.distinctUntilChanged() }.collectAsStateWithLifecycle(vm.engine.video.value.isRecording)
+    val stop = filming || capturing && (vm.mode == CaptureMode.NIGHT || vm.mode == CaptureMode.LONG_EXP)
     val scale by animateFloatAsState(if (vm.shutterPressed || capturing && !stop) 0.88f else 1f, tween(110), label = "shutter")
     Box(
         Modifier.semantics {
             role = Role.Button
-            contentDescription = if (stop) "Stop" else "Shutter"
+            contentDescription = if (stop) "Stop" else if (vm.isVideo) "Record" else "Shutter"
             onClick { vm.shutterClick(); true }
         }.size(76.dp).beacon(vm.tour == TourStep.SHUTTER, 38.dp).graphicsLayer { scaleX = scale; scaleY = scale }.pointerInput(vm) {
             awaitEachGesture {
@@ -199,6 +203,7 @@ private fun Shutter(vm: CameraViewModel, capturing: Boolean) {
         Alignment.Center
     ) {
         if (stop) Box(Modifier.size(28.dp).background(XPanTheme.introRed, RoundedCornerShape(8.dp)))
+        else if (vm.isVideo) Box(Modifier.size(62.dp).background(recordRed, CircleShape))
         else Box(Modifier.size(62.dp).clip(CircleShape).background(SolidColor(Color(0.918f, 0.416f, 0.024f))).background(shutterGloss), Alignment.Center) {
             if (burst && count > 0) Text("$count", color = Color.Black.copy(alpha = 0.88f), fontSize = 20.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace)
         }
@@ -264,11 +269,14 @@ private fun TimerLever(vm: CameraViewModel) {
 private fun LookButton(vm: CameraViewModel) {
     val key by vm.settings.filterKey.collectAsStateWithLifecycle()
     val version by vm.catalog.version.collectAsStateWithLifecycle()
-    val name = remember(key, version) { vm.catalog.byKey(key).name }
+    val curve by remember { vm.engine.video.map { it.plan?.curve }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
+    // Log and HLG are recorded without a look
+    val rests = vm.isVideo && curve != null && curve != VideoCurve.STANDARD
+    val name = if (rests) curve!!.short else remember(key, version) { vm.catalog.byKey(key).name }
     val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier.semantics(mergeDescendants = true) { contentDescription = "Look: $name" }.widthIn(max = 94.dp).fillMaxWidth().height(48.dp).beacon(vm.tour == TourStep.LOOK && vm.sheet == null, 14.dp).clip(shape)
-            .background(Color(0.055f, 0.055f, 0.063f)).border(1.dp, Color(0.24f, 0.24f, 0.24f), shape).tap { vm.toggle(CameraViewModel.Sheet.FILTER) }
+            .background(Color(0.055f, 0.055f, 0.063f)).border(1.dp, Color(0.24f, 0.24f, 0.24f), shape).tap { vm.toggle(if (rests) CameraViewModel.Sheet.VIDEO else CameraViewModel.Sheet.FILTER) }
             .padding(horizontal = 6.dp),
         Arrangement.spacedBy(3.dp, Alignment.CenterVertically), Alignment.CenterHorizontally
     ) {
@@ -299,6 +307,7 @@ private fun Tabs(vm: CameraViewModel, room: Dp) {
         }
         tab("XPAN", body.isXPan && standard) { vm.selectTab(CaptureMode.NORMAL, CaptureBody.XPAN) }
         tab("PHOTO", !body.isXPan && standard, vm::selectPhoto)
+        tab("VIDEO", m == CaptureMode.VIDEO) { vm.selectTab(CaptureMode.VIDEO) }
         tab("HQ", ScreenRules.isHq(m), vm::selectHq)
         tab("NIGHT", m == CaptureMode.NIGHT) { vm.selectTab(CaptureMode.NIGHT) }
         tab("LONG EXP", m == CaptureMode.LONG_EXP) { vm.selectTab(CaptureMode.LONG_EXP) }
@@ -373,4 +382,11 @@ private fun ApertureButton(vm: CameraViewModel, enabled: Boolean) {
         if (p.enabled) p.fLabel else "ƒ", Icons.Filled.Camera, "Aperture", if (p.enabled) "${p.fLabel}, ${p.style.title}" else "Off", p.enabled, enabled,
         Icons.Filled.ExpandLess
     ) { vm.toggle(CameraViewModel.Sheet.APERTURE) }
+}
+
+@Composable
+private fun VideoButton(vm: CameraViewModel, enabled: Boolean) {
+    val plan by remember { vm.engine.video.map { it.plan }.distinctUntilChanged() }.collectAsStateWithLifecycle(vm.engine.video.value.plan)
+    val tag = ScreenRules.videoTag(plan)
+    DockButton(tag, Icons.Filled.Videocam, "Video settings", tag, true, enabled, Icons.Filled.ExpandLess) { vm.toggle(CameraViewModel.Sheet.VIDEO) }
 }

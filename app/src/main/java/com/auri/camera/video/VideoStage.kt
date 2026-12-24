@@ -218,6 +218,7 @@ internal class VideoStage(
     val hasSound get() = recording?.sound != null
     val soundLevel get() = recording?.sound?.level ?: 0f
     val isPaused get() = recording?.timeline?.isPaused == true
+    val bytes get() = recording?.file?.bytes ?: 0L
     val failure: Exception? get() = recording?.encoder?.failure ?: renderer.failure
     fun lengthNs() = recording?.timeline?.length(SystemClock.elapsedRealtimeNanos()) ?: 0L
 

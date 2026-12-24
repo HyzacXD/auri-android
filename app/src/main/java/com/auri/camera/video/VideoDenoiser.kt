@@ -32,10 +32,10 @@ internal class VideoDenoiser : AutoCloseable {
         val out = gpu.image(frame.width, frame.height)
         if (before == null || oldHalf == null || oldEighth == null) {
             // The first frame becomes the past with a weight of one
-            gpu.image(1, 1).use { still -> fuse(gpu, out, frame, frame, still, 1) }
+            gpu.uploadFloats(1, 1, FloatArray(4), Fmt.RGBA16F).use { still -> fuse(gpu, out, frame, frame, still, 1) }
         } else {
             match(gpu, eighth, oldEighth, null, 4).use { coarse ->
-                match(gpu, half, oldHalf, coarse, 1).use { motion ->
+                match(gpu, half, oldHalf, coarse, 1).use { calm(gpu, it) }.use { motion ->
                     if (count % MEASURE_EVERY == 1L) measure(gpu, frame, before, motion)
                     fuse(gpu, out, frame, before, motion, frames)
                 }
@@ -44,9 +44,13 @@ internal class VideoDenoiser : AutoCloseable {
         past?.close()
         oldHalf?.close()
         oldEighth?.close()
+        half.close()
+        eighth.close()
         past = out
-        small = half
-        tiny = eighth
+        // The next frame is looked for in the clean picture itself: small errors of the way are then seen and corrected
+        // instead of adding up
+        small = shrink(gpu, out, 2)
+        tiny = shrink(gpu, small!!, 4)
         count++
         return out
     }
@@ -65,6 +69,13 @@ internal class VideoDenoiser : AutoCloseable {
             float("uScale", 4f)
             int("uReach", reach)
         }
+        gpu.barrier()
+        return out
+    }
+
+    private fun calm(gpu: Gpu, motion: GpuImage): GpuImage {
+        val out = gpu.image(motion.width, motion.height)
+        gpu.dispatch("vd_calm.comp", listOf(out), listOf(motion))
         gpu.barrier()
         return out
     }

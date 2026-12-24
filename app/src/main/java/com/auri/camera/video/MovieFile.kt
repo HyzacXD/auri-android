@@ -34,6 +34,10 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
     private val last = LongArray(4) { Long.MIN_VALUE }
     private var written = 0
 
+    @Volatile
+    var bytes = 0L
+        private set
+
     init {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -94,6 +98,7 @@ internal class MovieFile(private val context: Context, private val tracks: Int, 
         last[track] = info.presentationTimeUs
         muxer.writeSampleData(track, data, info)
         written++
+        bytes += info.size
     }
 
     /** Finishes the file and shows it to other apps. `false`: nothing usable was recorded and the entry is gone. */

@@ -90,6 +90,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.auri.camera.camera.CameraEngine
 import com.auri.camera.camera.CameraStatus
 import com.auri.camera.camera.PhysicalLensKind
+import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.DeviceCaptureOrientation
 import com.auri.camera.model.XPanTheme
@@ -115,7 +116,8 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
     val capturing by remember { engine.capture.map { it.isCapturing }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
     val grid by vm.settings.showGrid.collectAsStateWithLifecycle()
     val level by vm.settings.showLevel.collectAsStateWithLifecycle()
-    val body by vm.settings.body.collectAsStateWithLifecycle()
+    val chosen by vm.settings.body.collectAsStateWithLifecycle()
+    val body = if (vm.isVideo) CaptureBody.RATIO_169 else chosen
     Box(Modifier.size(width, height)) {
         if (status.hasPermission) Live(engine) else PermissionPanel(status, onAskPermission) { vm.open(CameraViewModel.Page.LAB) }
         Pictures(vm, capturing)
@@ -129,6 +131,7 @@ internal fun Viewfinder(vm: CameraViewModel, width: Dp, height: Dp, onAskPermiss
             if (!capturing) EvSlider(
                 vm.manual.ev, Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(48.dp, minOf(168.dp, height * 0.65f))
             ) { vm.change(vm.manual.copy(ev = it)) }
+            if (vm.isVideo) VideoOverlay(vm)
             // The zoom readout needs this place in the narrow XPAN picture
             if (!capturing && !(body.isXPan && vm.zoomHud)) ZeroLagButton(vm, status, Modifier.align(Alignment.BottomEnd))
         }

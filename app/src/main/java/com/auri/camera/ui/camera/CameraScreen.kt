@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -74,7 +76,9 @@ fun CameraScreen(vm: CameraViewModel) {
 @Composable
 private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), Alignment.TopCenter) {
     val ask = rememberCameraPermission(vm)
-    val body by vm.settings.body.collectAsStateWithLifecycle()
+    val chosen by vm.settings.body.collectAsStateWithLifecycle()
+    val body = if (vm.isVideo) CaptureBody.RATIO_169 else chosen
+    AskForMicrophone(vm)
     val cutout = WindowInsets.displayCutout.asPaddingValues().calculateTopPadding()
     val bottom = maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), 10.dp)
     val top = maxOf(cutout, 12.dp) + 4.dp
@@ -94,7 +98,7 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
             Viewfinder(vm, w.dp, h.dp, ask)
             // Above the viewfinder where there is room, else inside it, never across its edge
             val gap = (stage - h.dp) / 2
-            StatusStrip(vm, Modifier.align(Alignment.TopCenter).padding(top = if (gap >= 40.dp) 8.dp else gap + 8.dp))
+            StatusStrip(vm, Modifier.align(Alignment.TopCenter).then(if (vm.isVideo) Modifier.width(w.dp) else Modifier).padding(top = if (gap >= 40.dp) 8.dp else gap + 8.dp))
             TourCard(vm, touring && vm.sheet == null && !vm.dialOpen, Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(gap, 0.dp)))
         }
         Dock(vm, full, bottom)
@@ -108,7 +112,7 @@ private fun Screen(vm: CameraViewModel) = BoxWithConstraints(Modifier.fillMaxSiz
 
     // The aperture sheet does not darken: the viewfinder above it shows the effect. In the tour no sheet does
     val sheet = vm.sheet
-    if (sheet != null) Box(Modifier.fillMaxSize().tap(onClick = vm::closeSheet).background(if (sheet == CameraViewModel.Sheet.APERTURE || vm.tour != null) Color.Transparent else Color.Black.copy(alpha = 0.45f)))
+    if (sheet != null) Box(Modifier.fillMaxSize().tap(onClick = vm::closeSheet).background(if (sheet == CameraViewModel.Sheet.APERTURE || sheet == CameraViewModel.Sheet.VIDEO || vm.tour != null) Color.Transparent else Color.Black.copy(alpha = 0.45f)))
     for (s in CameraViewModel.Sheet.entries) AnimatedVisibility(
         sheet == s, Modifier.align(Alignment.BottomCenter), slideInVertically(spring(0.85f, Spring.StiffnessMediumLow)) { it }, slideOutVertically(tween(200)) { it }
     ) { CameraSheet(vm, s, screen) }
@@ -147,6 +151,18 @@ private fun rememberCameraPermission(vm: CameraViewModel): () -> Unit {
         val activity = context as? android.app.Activity
         if (activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == true) launcher.launch(Manifest.permission.CAMERA)
         else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+    }
+}
+
+/** Once in every start of the app, when the video mode begins. Without it videos have no sound. */
+@Composable
+private fun AskForMicrophone(vm: CameraViewModel) {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(vm.isVideo) {
+        if (!vm.isVideo || vm.isLocked || vm.askedForSound) return@LaunchedEffect
+        vm.askedForSound = true
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) launcher.launch(Manifest.permission.RECORD_AUDIO)
     }
 }
 

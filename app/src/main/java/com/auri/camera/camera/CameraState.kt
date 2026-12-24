@@ -5,6 +5,9 @@ import com.auri.camera.model.DeviceCaptureOrientation
 import com.auri.camera.model.ExifMetadata
 import com.auri.camera.model.RenderParams
 import com.auri.camera.model.SceneTier
+import com.auri.camera.video.Subject
+import com.auri.camera.video.VideoOffer
+import com.auri.camera.video.VideoPlan
 
 // The published state of `CameraEngine.swift`, grouped by how often it changes.
 
@@ -67,6 +70,23 @@ data class ViewfinderFx(
     val lensCurtainClosed: Boolean = false,
     /** The long exposure so far, turned to the portrait screen. */
     val longPreview: Bitmap? = null
+)
+
+/** The video mode; numbers of the recording only while one runs. */
+data class VideoUi(
+    /** What the camera in use can record, and what it is set to. */
+    val offer: VideoOffer = VideoOffer(),
+    val plan: VideoPlan? = null,
+    val isRecording: Boolean = false,
+    val isPaused: Boolean = false,
+    /** Starts or finishes a file. */
+    val isBusy: Boolean = false,
+    val seconds: Double = 0.0,
+    val hasSound: Boolean = false,
+    /** Loudest moment lately, 0..1. */
+    val sound: Float = 0f,
+    /** What the focus follows, in the viewfinder. */
+    val subject: Subject? = null
 )
 
 class LastPhoto(

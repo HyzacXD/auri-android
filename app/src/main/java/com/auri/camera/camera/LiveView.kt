@@ -43,6 +43,7 @@ class LiveLook(val params: RenderParams, val iso: Float)
  */
 class LiveView(context: Context, private val handler: Handler, private val look: () -> LiveLook) {
     private val gpu = GpuContext.preview
+    val context: GpuContext get() = gpu
     private val pipeline by lazy { ImagePipeline.getInstance(context) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val screen = PreviewSurface(gpu)

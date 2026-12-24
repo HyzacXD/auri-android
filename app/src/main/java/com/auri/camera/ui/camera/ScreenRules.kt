@@ -6,6 +6,8 @@ import com.auri.camera.camera.LensStop
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.NormalAlgo
+import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoSize
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.log2
@@ -55,6 +57,15 @@ object ScreenRules {
 
     /** Seconds of the self-timer after dragging its lever up by [up] dp from [start]. */
     fun timerAfterDrag(start: Double, up: Float): Double = (start + up / 18.0).roundToInt().coerceIn(1, 10).toDouble()
+
+    /** Length of a recording. */
+    fun clock(seconds: Double): String {
+        val s = seconds.toLong()
+        return if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
+    }
+
+    /** Size and rate on the button beside the lenses. */
+    fun videoTag(p: VideoPlan?): String = p?.let { "${if (it.size == VideoSize.UHD) "4K" else if (it.size == VideoSize.HD) "1080" else "SD"}·${it.fps}" } ?: "VIDEO"
 
     fun isHq(m: CaptureMode) = m == CaptureMode.HQ || m == CaptureMode.HQ_RAW || m == CaptureMode.UP
 

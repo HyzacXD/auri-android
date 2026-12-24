@@ -55,7 +55,7 @@ class FocusController(
         triggerFrame = Long.MAX_VALUE
         val focus = CompletableDeferred<Unit>().also { focused = it }
         val meter = CompletableDeferred<Unit>().also { metered = it }
-        update { it.copy(focus = Focus.Single, point = point, aeLock = false) }
+        update { it.copy(focus = Focus.Single, point = point, pointFocusOnly = false, aeLock = false) }
         job = scope.launch {
             val began = try {
                 trigger()
@@ -84,7 +84,7 @@ class FocusController(
     fun resume() {
         val old = job
         clear()
-        update { it.copy(focus = Focus.Continuous, point = null, aeLock = false) }
+        update { it.copy(focus = Focus.Continuous, point = null, pointFocusOnly = false, aeLock = false) }
         old?.cancel()
     }
 

@@ -62,9 +62,9 @@ class AppModelsTest {
 
     @Test
     fun enumsHaveExactRawValuesAndCounts() {
-        assertEquals(8, CaptureMode.entries.size)
+        assertEquals(9, CaptureMode.entries.size)
         assertEquals(
-            listOf("normal", "fast", "hq", "hq_raw", "up", "night", "long_exp", "double_exp"),
+            listOf("normal", "fast", "hq", "hq_raw", "up", "night", "long_exp", "double_exp", "video"),
             CaptureMode.entries.map { it.rawValue }
         )
         assertEquals("Night", CaptureMode.NIGHT.introLabel)

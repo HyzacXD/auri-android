@@ -81,6 +81,7 @@ internal fun CameraSheet(vm: CameraViewModel, sheet: CameraViewModel.Sheet, scre
     CameraViewModel.Sheet.FILTER -> FilterSheet(vm, modifier)
     CameraViewModel.Sheet.PRO -> ProSheet(vm, maxOf(120.dp, screen * 0.58f - 112.dp), modifier)
     CameraViewModel.Sheet.MORE -> MoreSheet(vm, modifier)
+    CameraViewModel.Sheet.VIDEO -> VideoSheet(vm, maxOf(120.dp, screen * 0.5f - 60.dp), modifier)
     CameraViewModel.Sheet.APERTURE -> Panel(listOf(Color(0.07f, 0.07f, 0.085f, 0.97f), Color(0.07f, 0.07f, 0.085f, 0.97f)), vm, modifier) {
         val p by vm.aperture.params.collectAsStateWithLifecycle()
         val depth by vm.aperture.depthState.collectAsStateWithLifecycle()
@@ -90,7 +91,7 @@ internal fun CameraSheet(vm: CameraViewModel, sheet: CameraViewModel.Sheet, scre
 
 /** Rounded sheet with a handle; dragging it down closes it. */
 @Composable
-private fun Panel(colors: List<Color>, vm: CameraViewModel, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(colors: List<Color>, vm: CameraViewModel, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     Column(
         modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(Brush.verticalGradient(colors)).border(1.dp, white(0.1f), shape)
@@ -109,7 +110,7 @@ private fun Panel(colors: List<Color>, vm: CameraViewModel, modifier: Modifier, 
 }
 
 @Composable
-private fun CloseButton(vm: CameraViewModel) =
+internal fun CloseButton(vm: CameraViewModel) =
     Icon(Icons.Filled.Close, "Close", Modifier.size(28.dp).clip(CircleShape).background(white(0.13f)).tap(onClick = vm::closeSheet).padding(7.dp), Color.White)
 
 // --- looks
@@ -255,17 +256,17 @@ private fun ProSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
     }
 
 @Composable
-private fun Heading(text: String) =
+internal fun Heading(text: String) =
     Text(text, Modifier.semantics { heading() }, XPanTheme.orange, 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
 
 @Composable
-private fun Choices(title: String, labels: List<String>, now: Int, onChoose: (Int) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+internal fun Choices(title: String, labels: List<String>, now: Int, onChoose: (Int) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
     Text("$title: ${labels[now]}", color = white(0.8f), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
     Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) { labels.forEachIndexed { i, l -> Choice(l, i == now) { onChoose(i) } } }
 }
 
 @Composable
-private fun Choice(text: String, on: Boolean, onClick: () -> Unit) {
+internal fun Choice(text: String, on: Boolean, onClick: () -> Unit) {
     val feedback = LocalUiFeedback.current
     Pill(text, on, size = 11.sp, horizontal = 10.dp, vertical = 5.dp) {
         feedback.tick()

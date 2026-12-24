@@ -1,22 +1,26 @@
 package com.auri.camera.camera
 
-import android.util.Size
-import android.graphics.BitmapFactory
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
+import android.os.StatFs
 import android.os.SystemClock
 import android.util.Log
+import android.util.Size
 import android.view.Surface
 import com.auri.camera.engine.ImagePipeline
 import com.auri.camera.engine.LeicaLowLightPolicy
@@ -26,6 +30,8 @@ import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
 import com.auri.camera.gpu.GpuImage
 import com.auri.camera.gpu.ModeIntro
+import com.auri.camera.aperture.ApertureParams
+import com.auri.camera.library.MediaExport
 import com.auri.camera.longexp.LongExposureAccumulator
 import com.auri.camera.longexp.LongExposurePacer
 import com.auri.camera.model.AppSettings
@@ -34,13 +40,32 @@ import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.DeviceCaptureOrientation
 import com.auri.camera.model.ExifMetadata
 import com.auri.camera.model.LensSwitchFX
-import com.auri.camera.model.ManualCamParams
 import com.auri.camera.model.LongExposureMode
+import com.auri.camera.model.ManualCamParams
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.RenderParams
 import com.auri.camera.raw.RawCapturePolicy
 import com.auri.camera.raw.RawDeveloper
 import com.auri.camera.raw.RawSuperRes
+import com.auri.camera.video.FrameLook
+import com.auri.camera.video.FrameReport
+import com.auri.camera.video.SavedVideo
+import com.auri.camera.video.StageCamera
+import com.auri.camera.video.Subject
+import com.auri.camera.video.SubjectBox
+import com.auri.camera.video.VideoCodec
+import com.auri.camera.video.VideoCurve
+import com.auri.camera.video.VideoEncoder
+import com.auri.camera.video.VideoOffer
+import com.auri.camera.video.VideoParams
+import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoSize
+import com.auri.camera.video.VideoStage
+import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -49,11 +74,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,13 +90,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
 
 /**
  * The camera (`CameraEngine.swift`): lenses, viewfinder, 3A, all capture modes and the queue behind them.
@@ -124,6 +146,16 @@ class CameraEngine(
             live.request()
         }
 
+    /** What the video mode is set to. */
+    @Volatile
+    var videoParams = VideoParams()
+        set(value) {
+            field = value
+            onCamera { videoParamsChanged() }
+        }
+    private val _video = MutableStateFlow(VideoUi())
+    val video: StateFlow<VideoUi> = _video.asStateFlow()
+
     private val live = LiveView(app, handler) { LiveLook(liveParams(), exposure.iso) }
     private val link = CameraLink(manager, handler, app.cacheDir, ::onResult, ::onLost)
     private val processor = PhotoProcessor(app, settings)
@@ -163,6 +195,13 @@ class CameraEngine(
     private var longRun: LongRun? = null
     private var developToken = 0
     private var visible = false
+    private var stage: VideoStage? = null
+    private var stageCamera: CameraTraits? = null
+    /** One recording starts or ends at a time. */
+    private val filming = Mutex()
+    private var tapeJob: Job? = null
+    private val offers = HashMap<String, VideoOffer>()
+    private var subjectAt = 0L
 
     /** What the sensor does right now; ISO includes the digital part. */
     @Volatile
@@ -206,7 +245,7 @@ class CameraEngine(
     /** Closes the camera; photos on their way are still finished. [leaving]: the app is no longer visible. */
     fun stop(leaving: Boolean = true) {
         // Asked for right away: a moment later the system would refuse
-        if (leaving && gate.pending > 0) PhotoQueueService.start(app)
+        if (leaving && (gate.pending > 0 || _video.value.isRecording)) PhotoQueueService.start(app)
         onCamera {
             wanted = false
             trial?.cancel()
@@ -226,6 +265,7 @@ class CameraEngine(
         stop()
         withContext(scope.coroutineContext) { bringUpJob }?.join()
         link.release()
+        closeStage()
         live.release()
         scope.cancel()
         thread.quitSafely()
@@ -256,6 +296,7 @@ class CameraEngine(
 
     private suspend fun bringUp() {
         if (!wanted) {
+            endVideo()
             // Photos already exposed still need the camera to deliver them
             withTimeoutOrNull(SHOTS_LIMIT) { while (gate.inFlightSingles > 0 || gate.isExclusive && longRun == null) delay(30) }
             shutDown()
@@ -284,6 +325,7 @@ class CameraEngine(
 
     private fun shutDown() {
         link.close()
+        closeStage()
         live.close()
         surface?.release()
         surface = null
@@ -306,6 +348,8 @@ class CameraEngine(
                     return
                 }
                 try {
+                    endVideo()
+                    closeStage()
                     _status.update { it.copy(isRunning = false) }
                     if (link.traits?.id != t.id) link.close()
                     openPatiently(t)
@@ -380,6 +424,7 @@ class CameraEngine(
     private fun maxZoom(front: Boolean) = if (front) min(FRONT_ZOOM, lenses.front?.digitalZoom ?: 1.0) else lenses.maxZoom
 
     private fun plans(t: CameraTraits): List<StreamPlan> {
+        if (mode == CaptureMode.VIDEO) return videoPlans(t)
         if (mode == CaptureMode.LONG_EXP) {
             val scene = settings.longExpMode.value
             val cap = LongExposureAccumulator.frameEdge(app, scene)
@@ -407,6 +452,7 @@ class CameraEngine(
         focus.hasAutoFocus = t.hasAutoFocus
         base = baseFor(l, r)
         applyNow()
+        openStage(t)
         _status.update {
             it.copy(
                 isRunning = true, problem = null, hasFlash = t.hasFlash, canFocusManually = t.info.hasManualSensor && t.info.nearestFocus > 0,
@@ -423,7 +469,7 @@ class CameraEngine(
     private fun localZoom(l: Lens) = lenses.localZoom(_zoom.value.zoom, l, _status.value.macro)
 
     private fun baseFor(l: Lens, r: LensRoute): Controls = Controls(
-        zoom = localZoom(l) * r.zoomAtNative, torch = _status.value.flash == FlashMode.TORCH, hdrOff = renderParams.authenticLighting
+        zoom = localZoom(l) * r.zoomAtNative, torch = _status.value.flash == FlashMode.TORCH, hdrOff = renderParams.authenticLighting, video = link.plan?.video
     ).withManual(r.camera)
 
     private fun Controls.withManual(c: CameraInfo): Controls {
@@ -481,7 +527,8 @@ class CameraEngine(
 
     fun cycleFlash() = onCamera {
         feedback.tick()
-        val next = FlashMode.entries[(_status.value.flash.ordinal + 1) % 3]
+        val next = if (mode != CaptureMode.VIDEO) FlashMode.entries[(_status.value.flash.ordinal + 1) % 3]
+        else if (_status.value.flash == FlashMode.TORCH) FlashMode.OFF else FlashMode.TORCH
         _status.update { it.copy(flash = next) }
         updateBase { it.copy(torch = next == FlashMode.TORCH) }
         noteFlash(mode)
@@ -498,6 +545,7 @@ class CameraEngine(
         val ae = r[CaptureResult.CONTROL_AE_STATE]
         states.value = Triple(r.frameNumber, af ?: 0, ae ?: 0)
         focus.onState(r.frameNumber, af, ae)
+        stage?.report(frameReport(r))
         val now = SystemClock.elapsedRealtime()
         if (now - lastTelemetry < 350 || special != null) return
         lastTelemetry = now
@@ -516,9 +564,13 @@ class CameraEngine(
         val t = _telemetry.value
         val z = _zoom.value.zoom
         val p = renderParams
+        val film = videoParams.takeIf { mode == CaptureMode.VIDEO }
+        val subject = _video.value.subject?.box
+        val aperture = if (film == null) p.aperture
+        else ApertureParams(enabled = film.portrait && film.bokeh, fStop = film.fStop, focusX = subject?.x?.toDouble(), focusY = subject?.y?.toDouble())
         return p.copy(
             sceneTier = t.sceneTier, exposureSec = t.shutterSec, lensAperture = t.aperture, zoomRatio = max(0.5, z).toFloat(),
-            aperture = p.aperture.copy(orientation = level.value.orientation.rawValue, depthZoom = max(1.0, z))
+            aperture = aperture.copy(orientation = level.value.orientation.rawValue, depthZoom = max(1.0, z))
         )
     }
 
@@ -537,6 +589,17 @@ class CameraEngine(
     fun tapToFocus(x: Float, y: Float, viewWidth: Float, viewHeight: Float) = onCamera {
         if (canChange()) focus.tap(sensorPoint(x, y, viewWidth, viewHeight))
     }
+
+    /** In video: the focus stays on what is here, wherever it goes. */
+    fun follow(x: Float, y: Float, viewWidth: Float, viewHeight: Float) = onCamera {
+        val s = stage ?: return@onCamera
+        if (!canChange()) return@onCamera
+        focus.resume()
+        subjectAt = 0
+        s.follow(s.plan.inFrame((x / viewWidth).coerceIn(0f, 1f)), s.plan.inFrame((y / viewHeight).coerceIn(0f, 1f)))
+    }
+
+    fun stopFollowing() = onCamera { stage?.unfollow() }
 
     fun lockAeAf(x: Float, y: Float, viewWidth: Float, viewHeight: Float) = onCamera {
         if (canChange()) focus.lock(sensorPoint(x, y, viewWidth, viewHeight))
@@ -571,7 +634,7 @@ class CameraEngine(
 
     fun selectLens(index: Int) = onCamera {
         val stop = _status.value.lensStops.getOrNull(index) ?: return@onCamera
-        if (gate.isExclusive) return@onCamera
+        if (gate.isExclusive || recordingKeepsLens(stop.displayZoom)) return@onCamera
         val curtain = settings.lensSwitchFX.value == LensSwitchFX.SHUTTER_CLOSE
         if (curtain) {
             feedback.lensShutter(closing = true)
@@ -595,12 +658,14 @@ class CameraEngine(
 
     private fun changeZoom(zoom: Double) {
         val s = _status.value
+        if (_video.value.isRecording) return zoomFilm(zoom)
         publishZoom(zoom)
         val next = if (s.isFront) lenses.front else if (s.macro) lenses.ultraWide else lenses.lensFor(zoom, lens)
         if (next == null) return
         val r = route
         if (next === lens && r != null) {
             updateBase { it.copy(zoom = localZoom(next) * r.zoomAtNative) }
+            aimStage()
             _status.update { it.copy(lensTag = if (it.macro) PhysicalLensKind.MACRO.rawValue else next.kind.rawValue) }
             publishRaw()
         } else {
@@ -626,14 +691,14 @@ class CameraEngine(
 
     fun toggleMacroMode() = onCamera {
         val s = _status.value
-        if (s.isFront || !s.hasMacro || gate.isExclusive) return@onCamera
+        if (s.isFront || !s.hasMacro || gate.isExclusive || keepsLens()) return@onCamera
         feedback.tick()
         _status.update { it.copy(macro = !s.macro) }
         changeZoom(1.0)
     }
 
     fun toggleFrontBack() = onCamera {
-        if (gate.isExclusive) return@onCamera
+        if (gate.isExclusive || keepsLens()) return@onCamera
         val front = !_status.value.isFront
         if ((if (front) lenses.front else lenses.wide) == null) return@onCamera
         feedback.tick()
@@ -653,7 +718,7 @@ class CameraEngine(
         if (to != CaptureMode.NIGHT) night?.let { finishNight() }
         if (to != CaptureMode.LONG_EXP) longRun?.let { finishLongExposure() }
         manual = m
-        val streams = (mode == CaptureMode.LONG_EXP) != (to == CaptureMode.LONG_EXP)
+        val streams = mode != to && (mode in OWN_STREAMS || to in OWN_STREAMS)
         mode = to
         // At once: a shutter press right behind this must find the camera restarting and wait for it.
         // A long exposure that is still being finished needs the viewfinder thread, not the camera
@@ -686,6 +751,7 @@ class CameraEngine(
     private fun capture(m: CaptureMode) {
         if (night != null) return finishNight()
         if (longRun != null) return finishLongExposure()
+        if (m == CaptureMode.VIDEO) return toggleRecording()
         if (m == CaptureMode.FAST || m == CaptureMode.NORMAL) {
             single(m, isBurst = false)
             return
@@ -1371,6 +1437,250 @@ class CameraEngine(
         _first.value = null
     }
 
+    // --- video
+
+    private fun offer(t: CameraTraits) = offers.getOrPut(t.id) {
+        t.videoOffer { w, h, fps -> VideoCodec.entries.any { VideoEncoder.encodes(it, w, h, fps) } }
+    }
+
+    /** What was chosen, then with less and less of what phones may refuse. */
+    private fun videoPlans(t: CameraTraits): List<StreamPlan> {
+        val o = offer(t)
+        fun plan(p: VideoParams, o: VideoOffer, tenBit: Boolean): VideoPlan {
+            val v = VideoPlan.of(p, o, tenBit)
+            val size = t.videoStream(v.size)
+            val other = VideoCodec.entries.first { it != v.codec }
+            return if (VideoEncoder.encodes(v.codec, size.width, size.height, v.fps) || !VideoEncoder.encodes(other, size.width, size.height, v.fps)) v
+            else v.copy(codec = other, tenBit = false)
+        }
+        val plainer = o.copy(hlg = false, makerSteady = false)
+        return listOf(
+            plan(videoParams, o, VideoEncoder.encodes10), plan(videoParams, o.copy(makerSteady = false), VideoEncoder.encodes10),
+            plan(videoParams, plainer, VideoEncoder.encodes10),
+            plan(videoParams.copy(size = VideoSize.HD, fps = 30, curve = VideoCurve.STANDARD), plainer, false)
+        ).distinct().map { StreamPlan(t.videoStream(it.size), null, null, video = it) }
+    }
+
+    private fun videoParamsChanged() {
+        if (mode != CaptureMode.VIDEO) return
+        stage?.tryAgain()
+        if (!videoParams.tracking) stage?.unfollow()
+        val t = link.traits
+        // Everything the session depends on is part of the plan; the rest is read for every frame
+        if (!_video.value.isRecording && t != null && link.isRunning && videoPlans(t).first() != link.plan) restart()
+    }
+
+    private fun openStage(t: CameraTraits) {
+        val plan = link.plan?.video
+        if (plan == null) {
+            closeStage()
+            return
+        }
+        if (stage?.plan != plan || stageCamera !== t) {
+            closeStage()
+            val i = t.info
+            val camera = StageCamera(
+                t.id, i.front, i.sensorOrientation, t.realtime, t.activeArray.height().toDouble() / t.activeArray.width(), t.activeArray.width(), t.reportsLensShift
+            )
+            stage = VideoStage(app, live.context, plan, camera, ::frameLook, { s -> onCamera { subjectMoved(s) } }, ::toast)
+            stageCamera = t
+            live.onVideo = stage!!::frame
+        }
+        aimStage()
+        _video.update { it.copy(offer = offer(t), plan = plan) }
+    }
+
+    private fun closeStage() {
+        val old = stage ?: return
+        live.onVideo = null
+        stage = null
+        stageCamera = null
+        old.close()
+        _video.value = VideoUi()
+    }
+
+    /** Tells the stabilisation how much of the world is in the picture. */
+    private fun aimStage() {
+        val s = stage ?: return
+        val l = lens ?: return
+        s.zoom = localZoom(l)
+        s.focal = l.focalMM / WIDTH_35 * s.zoom
+    }
+
+    private fun frameLook() = FrameLook(liveParams(), exposure.iso, videoParams, uprightTurns())
+
+    private fun uprightTurns() = when (level.value.orientation) {
+        DeviceCaptureOrientation.PORTRAIT -> 0
+        DeviceCaptureOrientation.LANDSCAPE_RIGHT -> 1
+        DeviceCaptureOrientation.PORTRAIT_UPSIDE_DOWN -> 2
+        DeviceCaptureOrientation.LANDSCAPE_LEFT -> 3
+    }
+
+    private fun frameReport(r: TotalCaptureResult) = FrameReport(
+        r[CaptureResult.SENSOR_TIMESTAMP] ?: 0, r[CaptureResult.SENSOR_EXPOSURE_TIME] ?: 10_000_000, r[CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW] ?: 20_000_000,
+        r[CaptureResult.STATISTICS_OIS_SAMPLES]?.map { Triple(it.timestamp, it.xshift, it.yshift) }.orEmpty()
+    )
+
+    /** The focus goes with the subject; the lens is not asked more than five times a second. */
+    private fun subjectMoved(s: Subject?) {
+        val plan = stage?.plan ?: return
+        _video.update { v ->
+            v.copy(subject = s?.let { it.copy(box = SubjectBox(plan.inView(it.box.x), plan.inView(it.box.y), (it.box.width / (1 - 2 * plan.margin)).toFloat(), (it.box.height / (1 - 2 * plan.margin)).toFloat())) })
+        }
+        val f = focusUi.value
+        if (f.isTapActive || f.isLocked || base.focus != Focus.Continuous) return
+        if (s == null) {
+            subjectAt = 0
+            if (base.point != null) updateBase { it.copy(point = null, pointFocusOnly = false) }
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        // While it is hidden the last good place is a better guess
+        if (!s.isSure || now - subjectAt < 200) return
+        val view = live.frameAspect
+        val p = FrameGeometry.viewToSensor(s.box.x * view * 1000, s.box.y * 1000, view * 1000, 1000f, view, _status.value.isFront, link.traits?.info?.sensorOrientation ?: 90)
+        val old = base.point
+        if (old != null && abs(old.first - p.first) < 0.02f && abs(old.second - p.second) < 0.02f) return
+        subjectAt = now
+        // A tapped subject is also exposed for, like any tap. A face found by itself must not make the film brighter and darker
+        updateBase { it.copy(point = p, pointFocusOnly = !s.chosen) }
+    }
+
+    /** Another lens or camera would tear the film. */
+    private fun keepsLens(): Boolean {
+        if (!_video.value.isRecording) return false
+        toast("The lens can change after the recording")
+        return true
+    }
+
+    private fun recordingKeepsLens(zoom: Double): Boolean {
+        val l = lens ?: return false
+        return _video.value.isRecording && zoom < l.displayZoom * 0.99 && keepsLens()
+    }
+
+    /** While recording: closer with the same lens. */
+    private fun zoomFilm(zoom: Double) {
+        val l = lens ?: return
+        val r = route ?: return
+        val least = if (_status.value.macro) MACRO_ZOOM.start else l.displayZoom
+        publishZoom(zoom.coerceIn(least, max(least, min(_status.value.maxZoom, l.displayZoom * l.digitalZoom))))
+        updateBase { it.copy(zoom = localZoom(l) * r.zoomAtNative) }
+        aimStage()
+    }
+
+    private fun toggleRecording() {
+        if (filming.isLocked) return
+        scope.launch { if (_video.value.isRecording) endVideo() else beginVideo() }
+    }
+
+    private suspend fun beginVideo() = filming.withLock {
+        val s = stage ?: return@withLock
+        val t = link.traits ?: return@withLock
+        val stream = link.plan?.preview ?: return@withLock
+        if (freeSpace() < LEAST_SPACE) return@withLock toast("Not enough storage for a video")
+        _video.update { it.copy(isBusy = true) }
+        // Before the microphone listens
+        feedback.haptic(Haptic.HEAVY)
+        try {
+            s.start(stream.width, stream.height, level.value.orientation.photoRotationAngle(t.info.front, t.info.sensorOrientation), videoParams.lowCut)
+            _video.update { it.copy(isRecording = true, isPaused = false, seconds = 0.0, hasSound = s.hasSound) }
+            if (!s.hasSound) toast("Recording without sound")
+            tapeJob = scope.launch { watchTape(s) }
+        } catch (e: IOException) {
+            Log.w(TAG, "video did not start", e)
+            toast(e.message ?: "The recording could not start")
+        } finally {
+            _video.update { it.copy(isBusy = false) }
+        }
+    }
+
+    /** Time and level for the screen, and everything that has to end a recording by itself. */
+    private suspend fun watchTape(s: VideoStage) {
+        val power = app.getSystemService(PowerManager::class.java)
+        var n = 0
+        var relaxed = false
+        while (true) {
+            _video.update { it.copy(seconds = s.lengthNs() / 1e9, sound = s.soundLevel, isPaused = s.isPaused) }
+            val why = when {
+                s.failure != null -> "The recording had to stop"
+                n % 20 == 0 && freeSpace() < LEAST_SPACE -> "Storage full: the video was saved"
+                android.os.Build.VERSION.SDK_INT < 30 && s.bytes > OLD_FILE_LIMIT -> "Longest file reached: the video was saved"
+                power.currentThermalStatus >= PowerManager.THERMAL_STATUS_CRITICAL -> "The phone is too hot: the video was saved"
+                else -> null
+            }
+            if (why != null) {
+                s.failure?.let { Log.w(TAG, "recording ended by itself", it) }
+                scope.launch { endVideo(why) }
+                return
+            }
+            if (!relaxed && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+                relaxed = true
+                s.relax()
+                toast("The phone gets hot: noise reduction and portrait pause")
+            }
+            n++
+            delay(100)
+        }
+    }
+
+    private suspend fun endVideo(why: String? = null) = withContext(NonCancellable) {
+        filming.withLock {
+            val s = stage?.takeIf { it.isRecording } ?: return@withLock
+            tapeJob?.cancel()
+            _video.update { it.copy(isBusy = true) }
+            val saved = try {
+                s.stop()
+            } finally {
+                _video.update { it.copy(isBusy = false, isRecording = false, isPaused = false, seconds = 0.0, sound = 0f) }
+            }
+            feedback.haptic(Haptic.MEDIUM)
+            why?.let(::toast)
+            if (saved == null) toast("Nothing was recorded") else _videos.tryEmit(saved)
+            if (gate.pending == 0) PhotoQueueService.stop()
+        }
+    }
+
+    private val _videos = MutableSharedFlow<SavedVideo>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    /** Every finished recording. */
+    internal val videos: SharedFlow<SavedVideo> = _videos.asSharedFlow()
+
+    fun pauseRecording() = onCamera {
+        val s = stage?.takeIf { it.isRecording } ?: return@onCamera
+        if (s.isPaused) s.resume() else s.pause()
+        feedback.haptic(Haptic.MEDIUM)
+        _video.update { it.copy(isPaused = s.isPaused) }
+    }
+
+    /** The picture of the moment, beside a recording or without one. */
+    fun photoFromVideo() {
+        scope.launch {
+            val s = stage ?: return@launch
+            val o = level.value.orientation
+            val seen = s.photo() ?: return@launch
+            val shot = shot(CaptureMode.VIDEO, o)
+            try {
+                val photo = withContext(Dispatchers.Default) {
+                    val m = Matrix().apply {
+                        if (shot.traits.info.front) postScale(-1f, 1f)
+                        postRotate(if (shot.traits.info.front) uprightTurns() * -90f else uprightTurns() * 90f)
+                    }
+                    Bitmap.createBitmap(seen, 0, 0, seen.width, seen.height, m, true)
+                }
+                MediaExport.savePhoto(app, photo, liveExif(shot), "Video")
+                _last.value = LastPhoto(reduced(photo), null, shot.params, liveExif(shot))
+                toast("Photo saved")
+            } catch (e: IOException) {
+                toast(e.message ?: "The photo could not be saved")
+            }
+        }
+    }
+
+    private fun freeSpace(): Long = try {
+        StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+    } catch (e: IllegalArgumentException) {
+        Long.MAX_VALUE
+    }
+
     // --- processing
 
     private fun enqueue(job: PhotoJob, develop: Int? = null, pressed: Long = 0, seen: Bitmap? = null) {
@@ -1439,13 +1749,20 @@ class CameraEngine(
     // --- reports
 
     /** One screen of text for support questions. */
-    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString())
+    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString()) + (stage?.let { "\nVideo: ${it.describe()}" } ?: "")
 
     /** Everything the cameras say about themselves, to copy. Without personal data. */
     fun cameraReport(): String = HardwareReport.cameras(manager)
 
     private companion object {
         const val TAG = "AuriCamera"
+        /** Modes whose pictures come in other sizes than those of the rest. */
+        val OWN_STREAMS = setOf(CaptureMode.LONG_EXP, CaptureMode.VIDEO)
+        const val LEAST_SPACE = 300_000_000L
+        /** Android 10 writes no larger file. */
+        const val OLD_FILE_LIMIT = 3_900_000_000L
+        /** Width of a 4:3 sensor whose diagonal is that of a 35 mm frame. */
+        const val WIDTH_35 = 34.6
         const val VIEW = 1440
         const val FRONT_ZOOM = 10.0
         val MACRO_ZOOM = 0.5..3.0

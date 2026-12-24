@@ -1,0 +1,28 @@
+#version 310 es
+// Averages the movement of a block with neighbours that move nearly the same way. Noise makes single blocks tremble; their errors would add up over the frames.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform highp sampler2D uMotion;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (any(greaterThanEqual(gid, size))) return;
+    vec4 own = texelFetch(uMotion, gid, 0);
+    vec2 sum = vec2(0.0);
+    float w = 0.0;
+    for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+        ivec2 q = gid + ivec2(x, y);
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+        vec2 v = texelFetch(uMotion, q, 0).xy;
+        float k = 1.0 - smoothstep(0.6, 1.2, length(v - own.xy));
+        sum += v * k;
+        w += k;
+    }
+    imageStore(uOut, gid, vec4(sum / w, own.z, 1.0));
+}

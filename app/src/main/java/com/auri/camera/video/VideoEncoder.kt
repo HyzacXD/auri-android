@@ -141,7 +141,11 @@ internal class VideoEncoder(plan: VideoPlan, private val width: Int, private val
             }
         }
 
-        fun encodes(codec: VideoCodec, width: Int, height: Int, fps: Int): Boolean = try {
+        private val known = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        fun encodes(codec: VideoCodec, width: Int, height: Int, fps: Int): Boolean = known.getOrPut("$codec $width $height $fps") { ask(codec, width, height, fps) }
+
+        private fun ask(codec: VideoCodec, width: Int, height: Int, fps: Int): Boolean = try {
             val f = MediaFormat.createVideoFormat(codec.mime, width, height)
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->

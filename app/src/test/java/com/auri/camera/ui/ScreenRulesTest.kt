@@ -9,6 +9,10 @@ import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.NormalAlgo
 import com.auri.camera.ui.camera.ScreenRules
+import com.auri.camera.video.VideoOffer
+import com.auri.camera.video.VideoParams
+import com.auri.camera.video.VideoPlan
+import com.auri.camera.video.VideoSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -27,6 +31,16 @@ class ScreenRulesTest {
             assertTrue("$b in $w x $h: $vw x $vh", vw in 1f..w && vh in 1f..h)
             assertEquals("$b in $w x $h", b.aspectRatio, vh / vw, 0.01f)
         }
+    }
+
+    @Test
+    fun recordingsShowTheirLengthAndSize() {
+        assertEquals(listOf("0:00", "0:59", "1:00", "59:59", "1:00:00", "2:03:04"), listOf(0.0, 59.9, 60.0, 3599.9, 3600.0, 7384.0).map(ScreenRules::clock))
+        val offer = VideoOffer(mapOf(VideoSize.HD to listOf(24, 30, 60), VideoSize.UHD to listOf(24, 30)))
+        fun tag(p: VideoParams) = ScreenRules.videoTag(VideoPlan.of(p, offer, true))
+        assertEquals("1080·30", tag(VideoParams()))
+        assertEquals("4K·24", tag(VideoParams(size = VideoSize.UHD, fps = 24)))
+        assertEquals("VIDEO", ScreenRules.videoTag(null))
     }
 
     @Test

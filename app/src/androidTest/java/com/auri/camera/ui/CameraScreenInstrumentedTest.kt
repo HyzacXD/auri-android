@@ -230,6 +230,37 @@ class CameraScreenInstrumentedTest {
     }
 
     @Test
+    fun aVideoIsSetUpAndRecordedByHand() {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        context.getSharedPreferences("video", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        launch()
+        hand.tap("VIDEO")
+        waitFor { vm.engine.video.value.plan != null }
+        waitFor { hand.sees("Record") }
+        shot("video_1", 2_500)
+        hand.tap("Video settings")
+        waitFor { hand.sees("Stabilisation: Standard") }
+        shot("video_2_sheet", 1_500)
+        onMain { vm.videoSettings.set(vm.videoSettings.params.value.copy(curve = com.auri.camera.video.VideoCurve.S_LOG3, denoise = com.auri.camera.video.VideoDenoise.OFF)) }
+        waitFor { vm.engine.video.value.plan?.curve == com.auri.camera.video.VideoCurve.S_LOG3 }
+        shot("video_3_log", 1_500)
+        onMain { vm.closeSheet() }
+        waitFor { !hand.sees("Stabilisation: Standard") }
+        hand.tap("Record")
+        waitFor { vm.engine.video.value.isRecording }
+        waitFor { hand.sees("Pause") }
+        shot("video_4_recording", 2_500)
+        hand.tap("NIGHT")
+        waitFor { vm.toast == "Stop the recording first" }
+        assertEquals("the mode stays", com.auri.camera.model.CaptureMode.VIDEO, vm.mode)
+        hand.tap("Stop")
+        waitFor(40_000) { !vm.engine.video.value.isRecording }
+        waitFor { vm.toast?.startsWith("Saved to Movies/Auri") == true }
+        shot("video_5_saved", 1_800)
+        context.contentResolver.delete(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "${MediaStore.MediaColumns.OWNER_PACKAGE_NAME} = ?", arrayOf(context.packageName))
+    }
+
+    @Test
     fun viewfinderFocusZoomAndShutter() {
         launch()
         val picture = shot("camera_photo")

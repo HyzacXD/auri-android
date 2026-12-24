@@ -67,7 +67,7 @@ internal class VideoRenderer(
         timeOf = null
     }
 
-    /** The next frame exactly as it is recorded, upright for the phone held upright. */
+    /** The next frame as it is recorded, upright for the phone held upright. */
     fun takePhoto(): CompletableDeferred<Bitmap?> = CompletableDeferred<Bitmap?>().also { photo.getAndSet(it)?.complete(null) }
 
     /** What the screen shows for [raw]; both belong to the caller. */
@@ -78,14 +78,14 @@ internal class VideoRenderer(
         val picture = develop(gpu, clean, look)
         var kept = false
         try {
-            val direct = if (plan.source != null && look.video.viewAssist) colour(gpu, clean, null) else null
+            val ask = photo.getAndSet(null)
+            val direct = if (plan.source != null && (look.video.viewAssist || ask != null)) colour(gpu, clean, null) else null
             val seen = try {
                 val now = path?.bands(clock, shape, clock.middle) ?: Bands.plain(plan.margin, shape.width, shape.height)
-                photo.getAndSet(null)?.let { ask ->
-                    ask.complete(warp(gpu, picture, now, shape, shape.width, shape.height).use { gpu.download(it) })
-                }
+                // A log picture is of use only in a film: the photo gets normal contrast
+                ask?.complete(warp(gpu, direct ?: picture, now, shape, shape.width, shape.height).use { gpu.download(it) })
                 val k = min(1.0, SCREEN_EDGE.toDouble() / max(shape.width, shape.height))
-                warp(gpu, direct ?: picture, now, shape, (shape.width * k).roundToInt(), (shape.height * k).roundToInt())
+                warp(gpu, direct?.takeIf { look.video.viewAssist } ?: picture, now, shape, (shape.width * k).roundToInt(), (shape.height * k).roundToInt())
             } finally {
                 direct?.close()
             }
@@ -105,7 +105,9 @@ internal class VideoRenderer(
 
     private fun develop(gpu: Gpu, clean: GpuImage, look: FrameLook): GpuImage {
         if (plan.source != null) return colour(gpu, clean, plan.curve)
-        val graded = pipeline.applyGrading(gpu, clean, look.params, look.iso, isPreview = true)
+        // The bokeh is part of the portrait and goes with it
+        val params = if (skipPortrait) look.params.copy(aperture = look.params.aperture.copy(enabled = false)) else look.params
+        val graded = pipeline.applyGrading(gpu, clean, params, look.iso, isPreview = true)
         val v = look.video
         if (!v.portrait || skipPortrait) {
             people?.close()

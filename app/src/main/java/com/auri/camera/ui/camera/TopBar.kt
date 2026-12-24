@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.auri.camera.camera.FlashMode
+import com.auri.camera.camera.VideoUi
 import com.auri.camera.model.CaptureBody
 import com.auri.camera.model.CaptureMode
 import com.auri.camera.model.FrameStyle
@@ -70,12 +71,15 @@ import com.auri.camera.model.NormalAlgo
 import com.auri.camera.model.XPanTheme
 import com.auri.camera.ui.common.tap
 import com.auri.camera.ui.common.white
+import com.auri.camera.video.SubjectBox
+import com.auri.camera.video.VideoCurve
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
 
 internal val dark = Color(0.14f, 0.14f, 0.14f, 0.92f)
 internal val glossyOrange = Brush.verticalGradient(listOf(XPanTheme.orange, Color(0.89f, 0.36f, 0.05f)))
+private val NO_BOX = SubjectBox(0f, 0f, 0f, 0f)
 internal val focusGreen = Color(0.486f, 1f, 0.541f)
 
 /** Gear, flash, format | Leica style, Authentic Lighting, Pro. [narrow]: phones below 380 dp. */
@@ -97,7 +101,7 @@ internal fun CameraTopBar(vm: CameraViewModel, narrow: Boolean, modifier: Modifi
                 FlashMode.TORCH -> Icons.Filled.FlashlightOn
             }, "Flash", status.flash != FlashMode.OFF, status.flash.name.lowercase()
         ) { vm.engine.cycleFlash() }
-        if (!body.isXPan) FormatMenu(vm, body)
+        if (!body.isXPan && !vm.isVideo) FormatMenu(vm, body)
         Spacer(Modifier.weight(1f))
         val on = style != LeicaGlobalStyle.OFF
         BarPill(on, XPanTheme.leicaRed, XPanTheme.leicaRed.copy(alpha = 0.26f), "Leica Style", style.label, vm::nextLeicaStyle) {
@@ -175,14 +179,22 @@ internal fun StatusStrip(vm: CameraViewModel, modifier: Modifier = Modifier) = R
     val algo by s.normalAlgo.collectAsStateWithLifecycle()
     val tier by remember { vm.engine.telemetry.map { it.sceneTier }.distinctUntilChanged() }.collectAsStateWithLifecycle(vm.engine.telemetry.value.sceneTier)
     val focus by vm.engine.focusUi.collectAsStateWithLifecycle()
+    val film by remember { vm.engine.video.map { VideoUi(plan = it.plan, isRecording = it.isRecording, subject = it.subject?.copy(box = NO_BOX, isSure = true)) }.distinctUntilChanged() }.collectAsStateWithLifecycle(VideoUi())
     val status by vm.engine.status.collectAsStateWithLifecycle()
     FlowRow(Modifier.weight(1f), Arrangement.spacedBy(7.dp), Arrangement.spacedBy(5.dp)) {
-        val led = if (capturing) Color.Red else if (queue > 0) XPanTheme.amber else Color(0.2f, 0.78f, 0.35f, 0.85f)
+        val led = if (capturing || film.isRecording) Color.Red else if (queue > 0) XPanTheme.amber else Color(0.2f, 0.78f, 0.35f, 0.85f)
         Box(
             Modifier.semantics { contentDescription = if (capturing) "Capturing" else if (queue > 0) "Processing" else "Ready" }
                 .padding(top = 6.5.dp).size(8.dp).shadow(4.dp, CircleShape, ambientColor = led, spotColor = led).background(led, CircleShape)
         )
-        Tag(Color.Black.copy(alpha = 0.58f), Modifier.semantics { contentDescription = "Capture engine: ${algo.label}" }, vm::nextEngine) {
+        if (vm.isVideo) Tag(Color.Black.copy(alpha = 0.58f), Modifier.semantics { contentDescription = "Video settings" }, { vm.toggle(CameraViewModel.Sheet.VIDEO) }) {
+            Text(film.plan?.let { if (it.curve == VideoCurve.STANDARD) it.codec.label else it.curve.short } ?: "VIDEO", color = XPanTheme.orange, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+            if (film.plan?.tenBit == true) Text("· 10-BIT", color = white(0.8f), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "· ${if (focus.isLocked) "LOCK" else if (focus.isTapActive) "AF-S" else if (film.subject != null) "TRACK" else "AF-C"}", fontSize = 9.5.sp, fontWeight = FontWeight.Bold,
+                color = if (focus.isLocked) XPanTheme.amber else if (focus.isTapActive) XPanTheme.orange else focusGreen
+            )
+        } else Tag(Color.Black.copy(alpha = 0.58f), Modifier.semantics { contentDescription = "Capture engine: ${algo.label}" }, vm::nextEngine) {
             Text(algo.shortTag, color = if (algo == NormalAlgo.PROCESS_ZERO) XPanTheme.amber else XPanTheme.orange, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
             Text("· ${tier.label}", color = white(0.8f), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
             Text(
@@ -229,7 +241,7 @@ internal fun StatusStrip(vm: CameraViewModel, modifier: Modifier = Modifier) = R
     }
     val auto by s.autoFrame.collectAsStateWithLifecycle()
     val frame by s.frameStyle.collectAsStateWithLifecycle()
-    if (auto && frame != FrameStyle.NONE) Tag(white(0.16f), Modifier.semantics { contentDescription = "Frame: ${frame.displayName}" }, { vm.open(CameraViewModel.Page.FRAMES) }) {
+    if (auto && frame != FrameStyle.NONE && !vm.isVideo) Tag(white(0.16f), Modifier.semantics { contentDescription = "Frame: ${frame.displayName}" }, { vm.open(CameraViewModel.Page.FRAMES) }) {
         Text(frame.shortTag, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
     }
 }

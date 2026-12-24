@@ -165,7 +165,8 @@ enum class CaptureMode(
     @SerialName("up") UP("up", "UP", "Ultra Pixel", ModeIntro.SHARPEN, " UP"),
     @SerialName("night") NIGHT("night", "NIGHT", "Night", ModeIntro.LIFT, " Night Art"),
     @SerialName("long_exp") LONG_EXP("long_exp", "LONG EXP", "Long Exposure", ModeIntro.TRAILS, " Long Exp"),
-    @SerialName("double_exp") DOUBLE_EXP("double_exp", "DOUBLE EXP", null, null, "");
+    @SerialName("double_exp") DOUBLE_EXP("double_exp", "DOUBLE EXP", null, null, ""),
+    @SerialName("video") VIDEO("video", "VIDEO", "Video", null, "");
 
     val id: String get() = rawValue
 

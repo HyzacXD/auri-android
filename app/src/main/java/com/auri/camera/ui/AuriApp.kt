@@ -95,7 +95,8 @@ fun AuriApp(vm: CameraViewModel) = AuriTheme(vm.sounds) {
         if (fullScreen) bars.hide(WindowInsetsCompat.Type.statusBars()) else bars.show(WindowInsetsCompat.Type.statusBars())
     }
     // A long exposure must not end because the screen goes dark
-    LaunchedEffect(capturing, vm.timerLeft != null) { view.keepScreenOn = capturing || vm.timerLeft != null }
+    val filming by remember { vm.engine.video.map { it.isRecording }.distinctUntilChanged() }.collectAsStateWithLifecycle(false)
+    LaunchedEffect(capturing || filming, vm.timerLeft != null) { view.keepScreenOn = capturing || filming || vm.timerLeft != null }
 
     val import = rememberCubeImport(vm.catalog) { entry, text ->
         if (entry != null) vm.settings.setFilterKey(entry.key)
