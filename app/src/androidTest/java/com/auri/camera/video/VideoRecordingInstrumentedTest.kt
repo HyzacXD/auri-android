@@ -226,8 +226,26 @@ class VideoRecordingInstrumentedTest {
         begin(quick)
         frames(12)
         engine.videoParams = quick.copy(curve = VideoCurve.S_LOG3)
-        wait("comparison", 45_000) { levels.all.isNotEmpty() }
+        wait("comparison", 60_000) { levels.all.isNotEmpty() }
         assertEquals(1f, levels.all.values.single() as Float, 0.12f)
+    }
+
+    /** The mode and log are remembered, so the app may start with them and never show the usual picture. */
+    @Test
+    fun logIsComparedWhenTheAppStartsWithIt() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val levels = app.getSharedPreferences("video_light", android.content.Context.MODE_PRIVATE)
+        levels.edit().clear().commit()
+        app.getSharedPreferences("video_notes", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        begin(quick.copy(curve = VideoCurve.S_LOG3))
+        wait("comparison", 60_000) { levels.all.isNotEmpty() }
+        assertEquals(1f, levels.all.values.single() as Float, 0.12f)
+        assertEquals(VideoCurve.S_LOG3, engine.video.value.plan!!.curve)
+        record(2_500)
+        val note = VideoNotes.all(app).single()
+        android.util.Log.i("AuriVideoTest", "note: $note")
+        assertTrue(note, note.contains("S-LOG3") && note.contains("light ×") && note.contains("longest gap"))
+        assertTrue(engine.hardwareReport().contains("Recorded $note"))
     }
 
     /** Another app, a call, the home button: what was filmed stays. */

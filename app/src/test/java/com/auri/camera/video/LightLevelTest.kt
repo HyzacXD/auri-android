@@ -30,6 +30,22 @@ class LightLevelTest {
         assertEquals(1 / 2.83, LightLevel.factor(usual(), hlg)!!, 0.03)
     }
 
+    /** The vivo X300 Pro needs 0.23; a little less was once taken for nonsense, and its log film came out two stops too bright. */
+    @Test
+    fun aMuchBrighterHlgPictureIsTakenBackToo() {
+        for (k in listOf(4.35, 5.5, 7.0)) {
+            // Its highlights end where those of the usual picture do
+            val hlg = LightLevel.cells(picture(9.0 / 16, { VideoCurve.HLG.encode((it * k).coerceAtMost(3.75)) }), 9.0 / 16) { LightLevel.decode(LightSource.HLG, it) }
+            assertEquals("$k", 1 / k, LightLevel.factor(usual(), hlg)!!, 0.1 / k)
+        }
+    }
+
+    @Test
+    fun twoMeasurementsHaveToAgree() {
+        assertTrue(LightLevel.agree(0.23, 0.24))
+        assertFalse(LightLevel.agree(0.23, 0.30))
+    }
+
     @Test
     fun aCorrectPictureStays() {
         val carrier = LightLevel.cells(picture(9.0 / 16, { Carrier.encode(it / 2) }), 9.0 / 16) { 2 * LightLevel.decode(LightSource.CARRIER, it) }

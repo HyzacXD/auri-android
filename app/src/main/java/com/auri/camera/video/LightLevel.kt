@@ -21,7 +21,26 @@ internal object LightLevel {
     private const val LEAST_CELLS = 10
     /** In stops: with more the two do not show the same. */
     private const val MOST_SPREAD = 0.5
-    private val SENSIBLE = 0.2..3.0
+    /** A vivo X300 Pro needs 0.23: the limits only keep out nonsense. */
+    private val SENSIBLE = 0.05..8.0
+    /** In stops: two measurements one after the other that are closer mean that the exposure has settled. */
+    private const val SAME = 0.15
+
+    /** Whether [a] and [b], both from [factor], say the same. */
+    fun agree(a: Double, b: Double) = abs(ln(a / b) / ln(2.0)) < SAME
+
+    /** What the light of a camera and source has to be multiplied with, as measured on this phone. */
+    class Known(context: android.content.Context) {
+        private val prefs = context.getSharedPreferences("video_light", android.content.Context.MODE_PRIVATE)
+
+        fun has(camera: String, source: LightSource) = prefs.contains("${camera}_$source")
+
+        /** Another camera of the same phone is a better guess than none. */
+        fun get(camera: String, source: LightSource): Float = prefs.getFloat("${camera}_$source", 0f).takeIf { it > 0 }
+            ?: prefs.all.entries.filter { it.key.endsWith("_$source") }.mapNotNull { it.value as? Float }.sorted().let { it.getOrNull(it.size / 2) } ?: 1f
+
+        fun put(camera: String, source: LightSource, factor: Float) = prefs.edit().putFloat("${camera}_$source", factor).apply()
+    }
 
     fun small(gpu: Gpu, image: GpuImage): GpuImage = VideoRenderer.small(gpu, image, WIDTH, HEIGHT, 8)
 

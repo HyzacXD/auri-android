@@ -58,8 +58,10 @@ import com.auri.camera.video.VideoCodec
 import com.auri.camera.video.CleaningJob
 import com.auri.camera.video.Pixels
 import com.auri.camera.video.VideoCleaner
+import com.auri.camera.video.LightLevel
 import com.auri.camera.video.VideoCurve
 import com.auri.camera.video.VideoCut
+import com.auri.camera.video.VideoNotes
 import com.auri.camera.video.VideoDenoise
 import com.auri.camera.video.VideoEncoder
 import com.auri.camera.video.VideoOffer
@@ -364,11 +366,8 @@ class CameraEngine(
                     _status.update { it.copy(isRunning = false) }
                     if (link.traits?.id != t.id) link.close()
                     openPatiently(t)
-                    val old = surface
-                    surface = live.open(plan.preview, t.info.sensorOrientation)
-                    link.configure(plan, surface!!)
-                    old?.release()
-                    live.freeOld()
+                    seeUsualLight(target, r, plan)
+                    show(t, plan)
                     val drawn = live.framesDrawn
                     running(target, r, t)
                     if (PhoneQuirks.current.mayStayBlack) awaitPicture(t, drawn)
@@ -390,6 +389,38 @@ class CameraEngine(
         }
         throw failure ?: IOException("No camera")
     }
+
+    private suspend fun show(t: CameraTraits, plan: StreamPlan) {
+        val old = surface
+        surface = live.open(plan.preview, t.info.sensorOrientation)
+        link.configure(plan, surface!!)
+        old?.release()
+        live.freeOld()
+    }
+
+    /**
+     * Log and HLG are only as bright as they should be once they were compared with the usual picture. When the app starts with them
+     * and that never happened on this camera, the usual picture is shown for a second first.
+     */
+    private suspend fun seeUsualLight(l: Lens, r: LensRoute, plan: StreamPlan) {
+        val t = traits[r.camera.id] ?: return
+        val video = plan.video ?: return
+        val source = video.source ?: return
+        if (usualLight != null || LightLevel.Known(app).has(t.id, source) || !compared.add("${t.id} $source")) return
+        try {
+            show(t, plan.copy(video = video.copy(curve = VideoCurve.STANDARD, source = null, tenBit = false)))
+            link.repeat(baseFor(l, r))
+            val drawn = live.framesDrawn
+            withTimeoutOrNull(USUAL_LIGHT) { while (live.framesDrawn < drawn + 40) delay(30) }
+            usualLight = live.lightNow { VideoCurve.STANDARD.decode(it) }
+        } catch (e: IOException) {
+            Log.w(TAG, "usual light of camera ${t.id}", e)
+            openPatiently(t)
+        }
+    }
+
+    /** Cameras and sources that had their chance since the start; a dark room gives none. */
+    private val compared = HashSet<String>()
 
     /** Going on to the next plan while a camera is merely still closing would cost the RAW stream. */
     private suspend fun openPatiently(t: CameraTraits) {
@@ -1861,7 +1892,7 @@ class CameraEngine(
     // --- reports
 
     /** One screen of text for support questions. */
-    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString()) + (stage?.let { "\nVideo: ${it.describe()}\nVideo speed: ${link.traits?.speeds()}" } ?: "") + (longReport?.let { "\nLast long exposure: $it" } ?: "")
+    fun hardwareReport(): String = HardwareReport.summary(app, _status.value, lenses, route, link.traits, focusUi.value, settings, fullMemory.toString()) + (stage?.let { "\nVideo: ${it.describe()}\nVideo speed: ${link.traits?.speeds()}" } ?: "") + VideoNotes.all(app).joinToString("") { "\nRecorded $it" } + (longReport?.let { "\nLast long exposure: $it" } ?: "")
 
     /** Everything the cameras say about themselves, to copy. Without personal data. */
     fun cameraReport(): String = HardwareReport.cameras(manager)
@@ -1882,6 +1913,7 @@ class CameraEngine(
         const val READY_LIMIT = 3_000L
         const val SHOTS_LIMIT = 3_000L
         const val FIRST_PICTURE = 2_500L
+        const val USUAL_LIGHT = 4_000L
         const val SHOT_LIMIT = 6_000L
         /** Long enough for four frames of a dark viewfinder. */
         const val MOTION_MS = 400L

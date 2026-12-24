@@ -26,6 +26,10 @@ Settings → System → "Camera & Iro Capabilities" shows what Auri found.
 
 The camera, and the microphone for the sound of videos: Auri asks for it when you first open the video mode. Without it videos are silent. Sound is recorded only while a video is.
 
+Work in the background, for which Android does not ask: photos and the noise reduction of videos are finished after you leave the app. A notification shows it meanwhile.
+
+The hardware report lists how the last six recordings went (settings, frame rate, lost frames). The list stays on the phone unless you share it.
+
 ## Going online
 
 Auri reads one public file from this repository, [`update.json`](update.json), when it opens, and says so if there is a newer version. It sends nothing about you, your phone or your photos; as with any download, GitHub sees the IP address. Settings → System → "Check for Updates" turns it off. "Update Channel" is Main unless you change it, which means finished versions only; Dev also offers betas and alphas. If you open the page of a new version, Auri reads its release notes from GitHub, and it downloads and installs the version only when you tap the button. Android asks you to allow that once; you can also download it from the release page yourself. Nothing else in the app uses the network, and the usage statistics that ML Kit would send are taken out.

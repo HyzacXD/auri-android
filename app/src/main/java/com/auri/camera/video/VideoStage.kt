@@ -81,10 +81,10 @@ internal class VideoStage(
     /** Cameras without a clock shared with the sensors count from another start. */
     private val clockOffset = if (camera.realtime) 0L else SystemClock.elapsedRealtimeNanos() - System.nanoTime()
 
-    private val levels = app.getSharedPreferences("video_light", Context.MODE_PRIVATE)
-    private val levelKey = "${camera.id}_${plan.source}"
+    private val levels = LightLevel.Known(app)
     /** What the light of this camera and source has to be multiplied with. */
-    private var lightLevel = levels.getFloat(levelKey, 1f)
+    private var lightLevel = plan.source?.let { levels.get(camera.id, it) } ?: 1f
+    private var measured: Double? = null
 
     // Only on the GL thread
     private var lastSeen: FrameClock? = null
@@ -130,8 +130,26 @@ internal class VideoStage(
         return if (memory.totalMem > 11_000_000_000L) 600_000_000L else if (memory.totalMem > 7_000_000_000L) 320_000_000L else 160_000_000L
     }
 
+    /** How a recording went, for the hardware report. */
+    private class Tally {
+        /** Frames the camera took, frames that came to the GPU. */
+        @Volatile
+        var taken = 0
+        @Volatile
+        var came = 0
+        /** Longest time between two of them, and from the light to the end of our work. */
+        @Volatile
+        var gap = 0L
+        @Volatile
+        var late = 0L
+    }
+
+    @Volatile
+    private var tally: Tally? = null
+
     /** From the camera's results. */
     fun report(r: FrameReport) {
+        tally?.let { it.taken++ }
         val gap = r.timestamp - newest.timestamp
         if (gap in 1..200_000_000) every += (gap - every) / 8
         newest = r
@@ -190,11 +208,17 @@ internal class VideoStage(
         }
         watch(context, raw, clock, s, l)
         if (lastTime != 0L && frames > SETTLING && timestamp - lastTime < 1_000_000_000) lost += (((timestamp - lastTime).toDouble() / every).roundToInt() - 1).coerceAtLeast(0)
+        tally?.let {
+            if (it.came++ > 0) it.gap = max(it.gap, timestamp - lastTime)
+        }
         lastTime = timestamp
         checkSpeed()
         if (++frames > SETTLING && guard.frame(timestamp, every)) shed(l)
         val from = System.nanoTime()
-        return renderer.frame(context, raw, clock, s, l, full).also { work += ((System.nanoTime() - from) / 1e6 - work) / 30 }
+        return renderer.frame(context, raw, clock, s, l, full).also {
+            work += ((System.nanoTime() - from) / 1e6 - work) / 30
+            tally?.let { t -> t.late = max(t.late, SystemClock.elapsedRealtimeNanos() - clock.start) }
+        }
     }
 
     /** In the dark a camera may take longer for each frame, which says nothing about what it can do. */
@@ -205,17 +229,25 @@ internal class VideoStage(
         onSlow((1e9 / every).roundToInt())
     }
 
-    /** Once, when the exposure has settled and most likely still shows what the usual picture did. */
+    /** Until two measurements agree: the exposure has settled then, and most likely still shows what the usual picture did. */
     private fun compareLight(context: Gpu, raw: GpuImage, gain: Float) {
         val before = usual ?: return
-        if (frames < SETTLING) return
-        usual = null
-        if (recording != null) return
+        val source = plan.source ?: return
+        if (recording != null || frames > SETTLING * 5) {
+            Log.w("AuriVideo", "light of camera ${camera.id} from $source not measured, stays $lightLevel")
+            usual = null
+            return
+        }
+        if (frames < SETTLING || frames % 10 != 0) return
         val now = LightLevel.cells(LightLevel.small(context, raw).use { context.downloadFloats(it) }, raw.width.toDouble() / raw.height) { LightLevel.decode(plan.source, it) * gain }
         val f = LightLevel.factor(before, now)
-        Log.i("AuriVideo", "light of camera ${camera.id} from ${plan.source}: $f, so far $lightLevel")
-        lightLevel = f?.toFloat() ?: return
-        levels.edit().putFloat(levelKey, lightLevel).apply()
+        val last = measured
+        measured = f
+        Log.i("AuriVideo", "light of camera ${camera.id} from $source: $f, so far $lightLevel")
+        if (f == null || last == null || !LightLevel.agree(f, last)) return
+        usual = null
+        lightLevel = f.toFloat()
+        levels.put(camera.id, source, lightLevel)
     }
 
     /** Everything that needs a small grey copy of the frame. */
@@ -284,6 +316,7 @@ internal class VideoStage(
             val surface = encoder.surface
             gpu.submit { renderer.start(surface, timeline::map) }
             if (microphone != null) sound = SoundRecorder.start(microphone, file, timeline, lowCut)
+            tally = Tally()
             recording = Recording(file, encoder, sound, timeline)
         } catch (t: Throwable) {
             withContext(NonCancellable) {
@@ -304,12 +337,17 @@ internal class VideoStage(
         val r = recording ?: return@withContext null
         val seconds = lengthNs() / 1e9
         r.timeline.pause(SystemClock.elapsedRealtimeNanos())
+        val t = tally
+        tally = null
         // Frames that wait were taken before the end and still count
         gpu.submit { renderer.finish(this) }
         r.encoder.finish()
         r.sound?.stop()
         r.encoder.release()
         val count = renderer.recorded
+        if (t != null) VideoNotes.add(app, "%s · %.1f s, %d frames, %.1f a second · camera took %d, %d came · longest gap %d ms, at most %d ms late".format(
+            java.util.Locale.US, planned(), seconds, count, count / seconds.coerceAtLeast(0.01), t.taken, t.came, t.gap / 1_000_000, t.late / 1_000_000
+        ))
         val kept = r.file.close(keep = count > 0)
         recording = null
         if (kept) SavedVideo(r.file.uri, r.file.name, seconds, count) else null
@@ -318,11 +356,15 @@ internal class VideoStage(
     /** The current moment as a picture, upright for the phone held upright. */
     suspend fun photo(): Bitmap? = withTimeoutOrNull(3_000) { renderer.takePhoto().await() }
 
-    /** For the hardware report. */
-    fun describe(): String = buildString {
+    private fun planned() = buildString {
         append("${plan.size?.label ?: "small"} ${plan.shape.label}${plan.cut?.let { " ${it.film.long}×${it.film.short} from ${it.stream.long}×${it.stream.short}" }.orEmpty()} ${plan.fps} fps · ${plan.curve.short}")
         plan.source?.let { append(" from ${it.name.lowercase()}, light ×${"%.2f".format(java.util.Locale.US, lightLevel)}") }
         append(if (plan.maker) " · maker's stabilisation" else if (!plan.ownSteady) "" else if (usesGyro) " · gyro ${gyro.frequency.toInt()}/s, ${if (settled) "${delay / 1_000_000} ms" else "not compared yet"}" else " · picture movement")
+    }
+
+    /** For the hardware report. */
+    fun describe(): String = buildString {
+        append(planned())
         append(" · frame every ${every / 1_000_000} ms, $lost of ${frames + lost} lost, ${work.roundToInt()} ms work")
     }
 
@@ -340,4 +382,18 @@ internal class VideoStage(
         /** Shaders are translated during the first frames. */
         const val SETTLING = 40
     }
+}
+
+/** The last recordings in one line each, also after a restart: what goes wrong is rarely still there when somebody looks. */
+internal object VideoNotes {
+    private const val KEPT = 6
+    private fun prefs(context: Context) = context.getSharedPreferences("video_notes", Context.MODE_PRIVATE)
+
+    @Synchronized
+    fun add(context: Context, note: String) {
+        val time = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.US).format(java.util.Date())
+        prefs(context).edit().putString("notes", (listOf("$time · $note") + all(context)).take(KEPT).joinToString("\n")).apply()
+    }
+
+    fun all(context: Context): List<String> = prefs(context).getString("notes", null)?.lines().orEmpty()
 }
