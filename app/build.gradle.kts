@@ -15,8 +15,8 @@ android {
         applicationId = "com.auri.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20017
-        versionName = "1.2.0-beta5"
+        versionCode = 20018
+        versionName = "1.2.0-beta6"
         // An experiment that is installed next to the app and never takes its updates
         if (providers.gradleProperty("auri.preview").isPresent) {
             applicationId = "com.auri.preview"
