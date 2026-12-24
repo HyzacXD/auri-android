@@ -132,9 +132,11 @@ object RawHdrMerger {
     fun selectSharpestReference(gpu: Gpu, frames: List<RawFrame>): Int {
         require(frames.isNotEmpty()) { "Burst must contain at least one frame" }
         if (frames.size == 1) return 0
-        var bestIdx = 0
+        val dark = darkest(frames)
+        if (dark.size == 1) return dark[0]
+        var bestIdx = dark[0]
         var bestScore = -1.0
-        for (i in frames.indices) {
+        for (i in dark) {
             val score = sharpness(gpu, frames[i])
             if (score > bestScore) {
                 bestScore = score
@@ -144,6 +146,15 @@ object RawHdrMerger {
         gpu.trimPool(0L)
         return bestIdx
     }
+
+    /** Frames that may be the reference: a longer one has burnt-out highlights, and its exposure is not what the photo is developed for. */
+    internal fun darkest(frames: List<RawFrame>): List<Int> {
+        val least = frames.minOf { it.meta.exposureProduct() }
+        return frames.indices.filter { frames[it].meta.exposureProduct() <= least * 1.1 }
+    }
+
+    /** What one longer frame may count for. */
+    private const val MOST_WEIGHT = 8f
 
     /** Gradient energy over the central 60% ROI, relative to the brightness. */
     internal fun sharpness(gpu: Gpu, frame: RawFrame): Double {
@@ -317,7 +328,7 @@ object RawHdrMerger {
         try {
             if (refIdx < 0) {
                 var bestScore = -1.0
-                for (i in frames.indices) {
+                for (i in darkest(frames)) {
                     val t0 = System.nanoTime()
                     val (p, l0) = unpackToPlanes(gpu, frames[i], sliceActiveRowStart, activeH, evScale = 1.0f, emitLuma = true)
                     unpackNs += System.nanoTime() - t0
@@ -412,6 +423,7 @@ object RawHdrMerger {
                                 vec4("uNoiseS", noiseProf[0], noiseProf[2], noiseProf[4], noiseProf[6])
                                 vec4("uNoiseO", noiseProf[1], noiseProf[3], noiseProf[5], noiseProf[7])
                                 float("uEvScale", evScale)
+                                float("uMost", MOST_WEIGHT)
                                 int("uInitFromRef", if (firstAlt) 1 else 0)
                             }
                             gpu.barrier()
@@ -603,6 +615,8 @@ object RawHdrMerger {
                     int("uUseL1", if (lvl == 0) 1 else 0)
                     float("uLevelScale", levelScale)
                     float("uPrevToCurScale", prevToCurScale)
+                    // What burnt out in a longer frame says nothing about its place
+                    float("uClip", if (evScale < 0.8f) evScale * 0.9f else 1e6f)
                     float("uNoiseS", meanNoiseS)
                     float("uNoiseO", meanNoiseO)
                 }

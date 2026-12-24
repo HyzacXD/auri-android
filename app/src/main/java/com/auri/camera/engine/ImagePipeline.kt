@@ -12,6 +12,7 @@ import com.auri.camera.aperture.ApertureEngine
 import com.auri.camera.catalog.LutCatalog
 import com.auri.camera.frame.FrameRenderer
 import com.auri.camera.gpu.CiOps
+import com.auri.camera.gpu.Fmt
 import com.auri.camera.gpu.Gpu
 import com.auri.camera.gpu.GpuContext
 import com.auri.camera.gpu.GpuImage
@@ -181,7 +182,7 @@ class ImagePipeline internal constructor(
                         try {
                             source.rows(gpu, top, bottom).use { rows ->
                                 grade(gpu, rows, params, iso, isPreview = false, stats).use { graded ->
-                                    val part = gpu.download(graded)
+                                    val part = CiOps.dither(gpu, graded, top).use { gpu.download(it) }
                                     canvas.drawBitmap(
                                         part, Rect(0, y0 - top, w, y1 - top), Rect(0, y0, w, y1), replace
                                     )
@@ -607,14 +608,18 @@ class ImagePipeline internal constructor(
                 work.set(CiOps.sharpenLuminance(gpu, work.image, (finish.sharpness * 1.1).toFloat()))
             }
         }
-        val noise = (finish.grain * 0.16).toFloat()
+        var noise = (finish.grain * 0.16).toFloat()
+        // The viewfinder keeps the simple noise: it moves, and nobody sees its grains
+        val grain = if (isPreview) 0f else noise.also { noise = 0f }
+        val frame = if (finish.vignette > 0.01 || noise > 0.002f || grain > 0.002f) stats.madridFrame ?: leica.nextMadridFrameNumber() else 0f
         if (finish.vignette > 0.01 || noise > 0.002f) {
             work.set(
                 leica.applyMadridFinish(
-                    gpu, work.image, finish.vignette.toFloat(), noise, strip, frameNumberOverride = stats.madridFrame
+                    gpu, work.image, finish.vignette.toFloat(), noise, strip, frameNumberOverride = frame
                 )
             )
         }
+        if (grain > 0.002f) work.set(filmGrain(gpu, work.image, grain * 0.2f, max(fullW, fullH), offsetY, frame))
     }
 
     /** True photographic stops: the gain is applied to linear light. */
@@ -658,34 +663,46 @@ class ImagePipeline internal constructor(
         rgb: Triple<Float, Float, Float>,
         longEdge: Double
     ) {
-        val gain = 2.8f
-        val bias = -1.85f
         val (r, g, b) = rgb
         val radius = max(4.0, longEdge * 0.012).toFloat()
-        val s = (min(1.0, strength) * 0.55).toFloat()
-        val glow = CiOps.colorMatrix(
-            gpu, work.image,
-            rVector = floatArrayOf(gain * r, 0f, 0f, 0f),
-            gVector = floatArrayOf(0f, gain * g, 0f, 0f),
-            bVector = floatArrayOf(0f, 0f, gain * b, 0f),
-            biasVector = floatArrayOf(bias * r, bias * g, bias * b, 0f)
-        ).use { bright ->
+        val s = (min(1.0, strength) * 0.42).toFloat()
+        val scale = floatArrayOf(s, 0f, 0f, 0f)
+        val light = gpu.image(work.image.width, work.image.height, Fmt.RGBA16F, linear = true)
+        val glow = light.use { bright ->
+            gpu.dispatch("halation_light.comp", listOf(bright), listOf(work.image)) { vec3("uColour", r, g, b) }
+            gpu.barrier()
             stats.wideGlow(gpu, GlowKind.HALATION, bright, radius * 2.8f) { image, factor ->
-                CiOps.gaussianBlur(gpu, image, radius / factor).use { near ->
+                // A narrow and a wide one together fall off like scattered light: steep first, then slowly
+                CiOps.gaussianBlur(gpu, image, radius * 0.6f / factor).use { near ->
                     CiOps.gaussianBlur(gpu, image, radius * 2.8f / factor).use { far ->
                         CiOps.addition(gpu, near, far).use { sum ->
                             CiOps.colorMatrix(
-                                gpu, sum,
-                                rVector = floatArrayOf(s, 0f, 0f, 0f),
-                                gVector = floatArrayOf(0f, s, 0f, 0f),
-                                bVector = floatArrayOf(0f, 0f, s, 0f)
+                                gpu, sum, rVector = scale, gVector = floatArrayOf(0f, s, 0f, 0f), bVector = floatArrayOf(0f, 0f, s, 0f)
                             )
                         }
                     }
                 }
             }
         }
-        glow.use { work.set(CiOps.screenBlend(gpu, foreground = it, background = work.image)) }
+        glow.use {
+            val out = gpu.image(work.image.width, work.image.height, Fmt.RGBA16F)
+            gpu.dispatch("halation_add.comp", listOf(out), listOf(work.image, it))
+            gpu.barrier()
+            work.set(out)
+        }
+    }
+
+    /** Grain of film for a finished photo, of the same size in the picture at every resolution. */
+    private fun filmGrain(gpu: Gpu, input: GpuImage, amount: Float, longEdge: Int, offsetY: Int, seed: Float): GpuImage {
+        val out = gpu.image(input.width, input.height, Fmt.RGBA16F)
+        gpu.dispatch("film_grain.comp", listOf(out), listOf(input)) {
+            int("uY0", offsetY)
+            float("uGrain", max(1f, longEdge / 2700f))
+            float("uAmount", amount)
+            int("uSeed", seed.toInt())
+        }
+        gpu.barrier()
+        return out
     }
 
     private fun entryLut(gpu: Gpu, luts: GpuLutCache, entry: FilterEntry): Lut3D? =
@@ -741,7 +758,7 @@ class ImagePipeline internal constructor(
         val large = source.width.toLong() * source.height > MAX_WHOLE_PIXELS
         if (!large) {
             return source.rows(gpu, 0, source.height).use { whole ->
-                applyGrading(gpu, whole, effective, iso).use { gpu.download(it) }
+                applyGrading(gpu, whole, effective, iso).use { g -> CiOps.dither(gpu, g).use { gpu.download(it) } }
             }
         }
         if (effective.aperture.enabled) {

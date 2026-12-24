@@ -1,0 +1,31 @@
+#version 310 es
+// The light that is bright enough to pass the film, bounce off its back and expose it again. A burnt-out lamp was brighter than
+// the picture can say.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec3 uColour;
+
+vec3 toLight(vec3 v) {
+    v = clamp(v, 0.0, 1.0);
+    return mix(v / 12.92, pow((v + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), v));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec3 light = toLight(texelFetch(uSrc, gid, 0).rgb);
+    float most = max(light.r, max(light.g, light.b));
+    float pass = smoothstep(0.40, 0.95, most) * (1.0 + 2.0 * smoothstep(0.90, 1.0, most));
+    imageStore(uOut, gid, vec4(light * pass * uColour, 1.0));
+}

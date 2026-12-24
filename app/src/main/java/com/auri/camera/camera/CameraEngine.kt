@@ -827,7 +827,7 @@ class CameraEngine(
         }
         // Whether highlights burn out is only known later, so there has to be room for the darker frames
         val mayDarken = rawOk && algo == NormalAlgo.RAW_HDR && !isBurst && !flash && base.exposure == null && link.traits?.info?.hasManualSensor == true
-        val most = if (mayDarken) max(wantedFrames, RawCapturePolicy.HIGHLIGHT_FRAMES) else wantedFrames
+        val most = if (mayDarken) max(wantedFrames, RawCapturePolicy.HIGHLIGHT_FRAMES) + 1 else wantedFrames
         val room = if (most > 1) gate.framesThatFit(most, rawBytes()) else most
         val size = jpegBytes() + room * rawBytes()
         if (!gate.hasRoom(wantsRaw, size)) {
@@ -853,7 +853,7 @@ class CameraEngine(
             try {
                 val quality = if (fast || isBurst || needsRaw && rawOk) StillQuality.FAST else StillQuality.BEST
                 val burnt = if (mayDarken) live.clippedShare() else 0f
-                val rawCount = min(room, RawCapturePolicy.hdrFrames(wantedFrames, burnt))
+                var rawCount = min(room, RawCapturePolicy.hdrFrames(wantedFrames, burnt))
                 val specs = ArrayList<StillSpec>()
                 if (rawCount > 1) {
                     val dark = if (mayDarken) {
@@ -864,6 +864,13 @@ class CameraEngine(
                     } else null
                     repeat(rawCount) {
                         specs += StillSpec(false, true, StillQuality.MERGE, controls.copy(exposure = dark ?: controls.exposure, aeLock = true, awbLock = true), s.rotation)
+                    }
+                    if (dark != null && RawCapturePolicy.wantsLongFrame(rawCount, metered.product / dark.product)) {
+                        val long = StillSpec(false, true, StillQuality.MERGE, controls.copy(exposure = longFor(metered, dark), aeLock = true, awbLock = true), s.rotation)
+                        if (rawCount < room) {
+                            specs += long
+                            rawCount++
+                        } else if (rawCount > 3) specs[specs.lastIndex] = long
                     }
                 }
                 if (flash) meterFlash()
@@ -951,6 +958,9 @@ class CameraEngine(
         return if (RawCapturePolicy.isBurnt(burnt)) Exposure(plan.exposureTimeNs / 1e9, min(plan.iso.toFloat(), limits.maxIso)) else null
     }
 
+    /** As bright as [metered], with the noise of [dark]. */
+    private fun longFor(metered: Exposure, dark: Exposure) = Exposure(metered.product / dark.iso, dark.iso)
+
     private suspend fun runBurst(m: CaptureMode) {
         val isUp = m == CaptureMode.UP
         val s0 = shot(m)
@@ -978,7 +988,7 @@ class CameraEngine(
                 val byLight = LeicaLowLightPolicy.rawBurstFrameCount(metered.iso, metered.sec, false)
                 val count = when {
                     isUp -> if (way != null) 4 else if (raw) gate.framesThatFit(6, rawBytes()) else 6
-                    m == CaptureMode.HQ_RAW && raw -> gate.framesThatFit(RawCapturePolicy.hqFrames(byLight), rawBytes())
+                    m == CaptureMode.HQ_RAW && raw -> gate.framesThatFit(RawCapturePolicy.hqFrames(byLight) + if (dark != null) 1 else 0, rawBytes())
                     // Four are enough in good light, where only detail is to be won
                     else -> if (byLight >= 4) 6 else if (s0.params.body.isXPan) 5 else 4
                 }
@@ -987,7 +997,11 @@ class CameraEngine(
                 setSpecial { it.copy(aeLock = true, awbLock = true) }
                 val quality = if (way != null) StillQuality.BEST else StillQuality.MERGE
                 // One JPEG goes along with Ultra Pixel's RAW frames, in case they cannot be developed
-                val specs = List(count) { StillSpec(!raw || isUp && it == 0, raw, quality, current().let { c -> if (dark != null && raw) c.copy(exposure = dark) else c }, s0.rotation, way?.full) }
+                val long = if (dark != null && raw && RawCapturePolicy.wantsLongFrame(count - 1, metered.product / dark.product)) longFor(metered, dark) else null
+                val specs = List(count) {
+                    val x = if (long != null && it == count - 1) long else dark
+                    StillSpec(!raw || isUp && it == 0, raw, quality, current().let { c -> if (x != null && raw) c.copy(exposure = x) else c }, s0.rotation, way?.full)
+                }
                 frames = expose(specs) { exposed ->
                     _capture.update {
                         val done = max(it.hqFrames, exposed)
@@ -1032,7 +1046,7 @@ class CameraEngine(
         }
     }
 
-    /** Takes [specs], all with the same exposure, and returns the photos that arrived. [onExposed] gets how many were exposed. */
+    /** Takes [specs] and returns the photos that arrived. [onExposed] gets how many were exposed. */
     private suspend fun expose(specs: List<StillSpec>, onExposed: (Int) -> Unit = {}): List<Frame> {
         val spec = specs[0]
         val count = specs.size
@@ -1045,7 +1059,7 @@ class CameraEngine(
             }
             onExposed(i + 1)
         }
-        val timeout = SHOT_LIMIT + (count * (spec.controls.exposure?.sec ?: exposure.sec) * 1000).toLong() + if (spec.fullRes != null) 6_000 else 0
+        val timeout = SHOT_LIMIT + (specs.sumOf { it.controls.exposure?.sec ?: exposure.sec } * 1000).toLong() + if (spec.fullRes != null) 6_000 else 0
         var missing = false
         return shots.mapNotNull { p ->
             // A way that does not work must not cost the full wait four times

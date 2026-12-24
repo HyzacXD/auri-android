@@ -178,6 +178,7 @@ internal class NightTiles(private val gpu: Gpu, anchor: GpuImage, toAnchor: SRMa
                     bool("uUseL1", level == 0)
                     float("uLevelScale", r.width.toFloat() / halfW)
                     float("uPrevToCurScale", 2f)
+                    float("uClip", 1e6f)
                     float("uNoiseS", 0f)
                     // The shader expects the noise of one of four averaged planes
                     float("uNoiseO", noise * 4)

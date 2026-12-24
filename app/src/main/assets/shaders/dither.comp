@@ -1,0 +1,34 @@
+#version 310 es
+// To 8 bits without steps in skies and walls: what rounding loses is spread over neighbours in a fine even pattern
+// (interleaved gradient noise, Jimenez 2014). Values that 8 bits hold exactly stay.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uY0;
+
+float grain(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec4 c = texelFetch(uSrc, gid, 0);
+    vec2 p = mod(vec2(gid.x, gid.y + uY0), 1024.0);
+    vec3 v = clamp(c.rgb, 0.0, 1.0) * 255.0;
+    vec3 whole = floor(v + 0.5);
+    vec3 noise = vec3(grain(p), grain(p + 47.0), grain(p + 113.0)) - 0.5;
+    // Half floats miss whole values by a little
+    v = mix(floor(v + 0.5 + noise * 0.98), whole, lessThan(abs(v - whole), vec3(0.07)));
+    imageStore(uOut, gid, vec4(clamp(v, 0.0, 255.0) / 255.0, clamp(c.a, 0.0, 1.0)));
+}

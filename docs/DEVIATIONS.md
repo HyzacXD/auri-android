@@ -152,3 +152,14 @@ iOS Auri has no video. Everything in `video/` is new; the reasons for the main c
 - **Portrait.** The person mask of ML Kit and the hue of skin, not a skin network: the free ones have no clear licence.
 - **When the phone cannot keep up**, noise reduction pauses first, then portrait. Frames come before both.
 - **Front camera** films are saved as others see the person, not mirrored like the viewfinder.
+
+## Detail and tones beyond iOS
+
+First tried in the separate app Auri Preview.
+
+- **RAW HDR+ and HQ RAW** add one longer frame for the shadows when the burst is darkened. HQ RAW with four or more frames is merged from the colours the frames measured, without demosaicing (Wronski et al. 2019). Tones follow a local Laplacian filter (Paris et al. 2011, Aubry et al. 2014), so darker shadows keep their texture.
+- **HQ, HQ RAW, RAW HDR+ and Ultra Pixel** measure how soft the picture is and undo that ("Polyblur", Delbracio et al. 2021). iOS sharpens by a fixed amount.
+- **Night** gets its local contrast back after the shadows are lifted.
+- **Silky Water** fills in the movement between frames.
+- **Every look:** colour tables are read between four corners instead of eight, finished photos are dithered to 8 bits. Film grain belongs to the picture instead of its pixels and is strongest in the midtones; halation is added as light. The viewfinder still shows the simple grain.
+- `-Pauri.preview` still builds the separate app (`com.auri.preview`) for experiments; it never finds updates.

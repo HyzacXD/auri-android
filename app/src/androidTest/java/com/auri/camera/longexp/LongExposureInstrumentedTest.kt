@@ -97,8 +97,11 @@ class LongExposureInstrumentedTest {
 
     private fun checkTrail(mode: LongExposureMode) {
         val px = expose(mode, 8, f = ::passing)
-        for (y in listOf(105, 545)) for (x in listOf(20, 140, 300)) for (c in 0..2) {
-            assertEquals("$mode $x,$y channel $c", expected(mode, c), px.at(x, y, c), 1.5 / 255)
+        // Silky Water fills in the way between frames, so that the ends of the way count more or less than one frame
+        val places = if (mode == LongExposureMode.SILKY_WATER) listOf(140, 180) else listOf(20, 140, 300)
+        val most = if (mode == LongExposureMode.SILKY_WATER) 8.0 else 1.5
+        for (y in listOf(105, 545)) for (x in places) for (c in 0..2) {
+            assertEquals("$mode $x,$y channel $c", expected(mode, c), px.at(x, y, c), most / 255)
         }
         // Nothing moved here
         val still = lin(0x24 / 255.0)
@@ -130,6 +133,34 @@ class LongExposureInstrumentedTest {
         val both = gam((lin(0xC0 / 255.0) + lin(0x40 / 255.0)) / 2)
         assertEquals(both, busy.at(60, 300, 1), 3.0 / 255)
         assertEquals(both, busy.at(68, 300, 1), 3.0 / 255)
+    }
+
+    /** Water with glints on it that moves 12 pixels from frame to frame, beside a wall that stands still. */
+    @Test
+    fun silkyWaterIsSmoothInDaylight() {
+        fun scene(moved: Double, x: Int, y: Int): Int {
+            if (y < 200) return grey(texture(x.toDouble(), y.toDouble()))
+            val u = x - moved
+            val row = (y / 40) * 23.0
+            val glint = hypot((u + row).mod(80.0) - 40, (y % 40) - 20.0) < 4
+            return if (glint) 0xE8E8E8 else grey(0.22 + 0.05 * sin(u / 13 + y / 17.0) + 0.04 * sin(y / 9.0 - u / 29))
+        }
+        val frames = 9
+        val smooth = expose(LongExposureMode.SILKY_WATER, frames) { n, x, y -> scene(12.0 * n, x, y) }
+        // The same time without gaps
+        val truth = expose(LongExposureMode.SILKY_WATER, (frames - 1) * 12 + 1) { n, x, y -> scene(n.toDouble(), x, y) }
+        fun lift(v: Double) = v / (1 - v * 2 / 3)
+        var copies = 0.0
+        var filled = 0.0
+        for (y in 230..560) for (x in 120..280) {
+            val m = (0 until frames).sumOf { lift(lin((scene(12.0 * it, x, y) and 255) / 255.0)) } / frames
+            copies += (gam(m / (1 + m * 2 / 3)) - truth.at(x, y, 1)).pow(2)
+            filled += (smooth.at(x, y, 1) - truth.at(x, y, 1)).pow(2)
+        }
+        val better = kotlin.math.sqrt(copies / filled)
+        android.util.Log.i("AuriLongExp", "[TEST] smooth water: $better times closer to a real exposure than separate copies")
+        assertTrue("only $better times better", better > 2)
+        for (y in 20..185 step 5) for (x in 10..310 step 5) assertEquals("wall $x,$y", (scene(0.0, x, y) and 255) / 255.0, smooth.at(x, y, 1), 2.5 / 255)
     }
 
     // MARK: - Hand-held

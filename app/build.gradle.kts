@@ -17,6 +17,12 @@ android {
         targetSdk = 35
         versionCode = 20015
         versionName = "1.2.0-beta3"
+        // An experiment that is installed next to the app and never takes its updates
+        if (providers.gradleProperty("auri.preview").isPresent) {
+            applicationId = "com.auri.preview"
+            versionCode = 29901
+            versionName = "1.2.0-preview1"
+        }
         // Decides which file of a release is an update for this app
         buildConfigField("boolean", "SNAPDRAGON", providers.gradleProperty("auri.snapdragon").isPresent.toString())
 
@@ -27,6 +33,8 @@ android {
             abiFilters += if (providers.gradleProperty("auri.phoneOnly").isPresent) listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
         }
     }
+
+    if (providers.gradleProperty("auri.preview").isPresent) sourceSets.getByName("release").res.srcDir("src/preview/res")
 
     signingConfigs {
         val storeFilePath = providers.gradleProperty("auri.releaseStoreFile").orNull

@@ -162,6 +162,44 @@ class RawSuperResInstrumentedTest {
         }
     }
 
+    /** HQ RAW: merging measured colours against merging first and guessing colours afterwards. */
+    @Test
+    fun normalSizeIsClearerThanDemosaicing() {
+        val large = truth()
+        val truth = IntArray(w * h) { i ->
+            var p = 0
+            for (s in intArrayOf(0, 8, 16)) {
+                val at = (i / w * 2) * w * 2 + i % w * 2
+                p = p or ((listOf(at, at + 1, at + 2 * w, at + 2 * w + 1).sumOf { large[it] shr s and 255 } + 2) / 4 shl s)
+            }
+            p
+        }
+        fun psnr(a: IntArray, r: IntArray): Double {
+            var e = 0.0
+            for (y in r[1] until r[3]) for (x in r[0] until r[2]) for (s in intArrayOf(0, 8, 16)) {
+                val d = (a[y * w + x] shr s and 255) - (truth[y * w + x] shr s and 255)
+                e += d * d
+            }
+            return 10 * log10(255.0 * 255.0 / max(e / (3.0 * (r[3] - r[1]) * (r[2] - r[0])), 1e-9))
+        }
+        for (moving in listOf(0.0, 6.0)) {
+            val frames = burst(moving = moving)
+            val style = RawDevelopmentStyle.PROCESS_ZERO
+            val new = GpuContext.stills.run { RawSuperRes.develop(this, frames, style).use { pixels(download(it)) } }
+            val seams = GpuContext.stills.run { RawSuperRes.develop(this, frames, style, stripRows = 128).use { pixels(download(it)) } }
+            val old = GpuContext.stills.run { RawDeveloper.developBurst(this, frames, style, preferredRefIndex = 0, printTiming = false).use { pixels(download(it.image)) } }
+            for ((name, r) in areas + ("mover" to mover)) {
+                val a = psnr(new, r)
+                val b = psnr(old, r)
+                Log.i(TAG, "[TEST] normal size, moving $moving, $name: new %.1f dB, old %.1f dB".format(a, b))
+                assertTrue("$name: $a against $b", a > b - 1)
+            }
+            var seam = 0
+            for (i in new.indices) for (s in intArrayOf(0, 8, 16)) seam = max(seam, abs((new[i] shr s and 255) - (seams[i] shr s and 255)))
+            assertTrue("strips differ by $seam", seam <= 2)
+        }
+    }
+
     @Test
     fun movingThingsAreAsCleanAsInOneFrame() {
         val truth = truth()

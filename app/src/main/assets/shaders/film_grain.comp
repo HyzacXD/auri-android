@@ -1,0 +1,60 @@
+#version 310 es
+// Film grain as a Gaussian field with the statistics of the Boolean model (Newson, Delon, Galerne 2017): strongest in the
+// midtones, none in pure black and white, and with a grain size that belongs to the picture and not to its pixels.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uY0;
+uniform float uGrain;     // distance of the seeds in pixels
+uniform float uAmount;    // standard deviation at medium brightness
+uniform int uSeed;
+
+uvec3 pcg(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return v;
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec4 src = texelFetch(uSrc, gid, 0);
+    vec2 p = (vec2(gid.x, gid.y + uY0) + 0.5) / uGrain;
+    ivec2 cell = ivec2(floor(p));
+    vec3 field = vec3(0.0);
+    float power = 0.0;
+    for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+            ivec2 c = cell + ivec2(i, j);
+            uvec3 h = pcg(uvec3(uvec2(c + 64), uint(uSeed)));
+            // Seeds lie anywhere in their cell, so that no grid shows
+            vec2 at = vec2(c) + vec2(h.xy >> 16u) / 65536.0;
+            vec2 d = p - at;
+            float w = exp(-dot(d, d) * 1.6);
+            uvec3 g = pcg(h);
+            field += w * (vec3(g >> 16u) / 32768.0 - 1.0);
+            power += w * w;
+        }
+    }
+    // Uniform values have a variance of a third
+    field *= sqrt(3.0 / max(power, 1e-4));
+    vec3 c = clamp(src.rgb, 0.0, 1.0);
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    // Layers of a colour film grain each on their own; a black and white picture stays without colour
+    float colour = 0.45 * smoothstep(0.02, 0.15, max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)));
+    vec3 n = mix(vec3(field.g), field, colour);
+    float strength = uAmount * pow(max(4.0 * y * (1.0 - y), 0.0), 0.8);
+    imageStore(uOut, gid, vec4(clamp(src.rgb + n * strength, 0.0, 1.0), src.a));
+}

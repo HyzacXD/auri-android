@@ -103,7 +103,7 @@ class EndToEndInstrumentedTest {
             onMain { vm.shutterClick() }
         }
         // Without a real GPU the night network and merging RAW frames to twice the size take minutes
-        waitFor("$what: library entry", if (mode == CaptureMode.NIGHT || mode == CaptureMode.UP) 300_000 else 90_000) { vm.library.assets.value.size == 1 }
+        waitFor("$what: library entry", if (mode == CaptureMode.NIGHT || mode == CaptureMode.UP || mode == CaptureMode.HQ_RAW) 300_000 else 90_000) { vm.library.assets.value.size == 1 }
         waitFor("$what: gallery entry", 60_000) { gallery().any { it.mime == "image/jpeg" && it.pending == 0 && it.width > 0 } }
         // Until then the camera refuses to change, as on iOS
         waitFor("$what: end", 10_000) { !vm.engine.capture.value.isCapturing && vm.engine.processingCount.value == 0 }

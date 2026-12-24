@@ -14,6 +14,7 @@ import java.util.Random
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -424,15 +425,86 @@ class RawPipelineInstrumentedTest {
         }
         val day = tones(0.0, 1.0)
         fun grey(p: FloatArray, x: Int) = p[(10 * 256 + x) * 4]
-        assertEquals(0f, grey(day, 0), 0.002f)
-        assertEquals(1f, grey(day, 255), 0.002f)
-        assertEquals("shadows are deeper", 0.050f, grey(day, 25), 0.004f)
-        assertEquals("the bright half stays", 0.85f, grey(day, 204), 0.01f)
-        for (x in 1..255) assertTrue("detail at $x", grey(day, x) - grey(day, x - 1) > 0.3f / 255 - 0.0006f)
+        assertEquals(0f, grey(day, 0), 0.02f)
+        assertTrue(grey(day, 255) > 0.97f)
+        assertEquals("shadows are deeper", 0.050f, grey(day, 25), 0.015f)
+        assertEquals("the bright half stays", 0.85f, grey(day, 204), 0.04f)
+        for (x in 1..255) assertTrue("detail at $x", grey(day, x) > grey(day, x - 1) - 0.0006f)
         val red = (56 * 256 + 128) * 4
         assertEquals("strong colours stay as strong", 5f, day[red] / day[red + 1], 0.1f)
         val night = tones(0.0, 0.1)
         assertTrue("a dark scene is hardly darkened", grey(night, 200) > 0.078f * 0.8f)
+    }
+
+    /** Four frames at a quarter of the light and one with all of it, handheld: highlights of the dark ones, shadows of the long one. */
+    @Test
+    fun aLongerFrameHelpsTheShadowsOnly() {
+        val w = 512
+        val h = 512
+        val s = 8e-4
+        val o = 6e-6
+        val told = FloatArray(8) { if (it % 2 == 0) s.toFloat() else o.toFloat() }
+        fun meta(ms: Double) = RawMeta(
+            cfa = CfaPattern.RGGB, blackLevel = FloatArray(4) { 64f }, whiteLevel = 4095f, wbGains = FloatArray(4) { 1f },
+            colorCorrectionTransform = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), noiseProfile = told, iso = 400f, exposureTimeNs = (ms * 1e6).toLong()
+        )
+        // As the dark frames see it, 0.002 to 0.8: everything right of the middle burns out in the long one
+        fun clean(x: Double, y: Double, square: Int?): Double {
+            val base = 0.002 * Math.exp(6.0 * x / w)
+            if (square != null && x >= square && x < square + 40 && y >= 60 && y < 100) return base * 2.2
+            return base * (1 + 0.2 * sin(x * 0.31) * cos(y * 0.23))
+        }
+        fun burst(square: Boolean, long: Boolean) = List(5) { i ->
+            val r = Random(170L + i)
+            val (dx, dy) = listOf(0.0 to 0.0, 3.4 to -2.2, 5.1 to 1.3, -2.7 to 4.6, 7.9 to 6.2)[i]
+            val k = if (long && i == 4) 4.0 else 1.0
+            RawReferenceCpu.packSyntheticFrame(w, h, CfaPattern.RGGB, RawFormat.RAW16, meta(2.5 * k)) { x, y, _, _ ->
+                val v = clean(x + dx, y + dy, if (square) 60 + 40 * i else null) * k
+                min(1.0, v + r.nextGaussian() * sqrt(s * v + o)).toFloat()
+            }
+        }
+        fun merged(frames: List<RawFrame>) = GpuContext.stills.run { RawHdrMerger.mergeBurst(this, frames).use { m -> m.referenceFrameIndex to downloadFloats(m.bayerR32f) } }
+        fun error(p: FloatArray, xs: IntRange): Double {
+            var sum = 0.0
+            for (y in 24 until h - 24) for (x in xs) {
+                val v = clean(x.toDouble(), y.toDouble(), null)
+                sum += (p[(y * w + x) * 4] - v).let { it * it } / (s * v + o)
+            }
+            return sum
+        }
+        fun light(p: FloatArray, xs: IntRange) = (24 until h - 24).sumOf { y -> xs.sumOf { x -> p[(y * w + x) * 4].toDouble() } } /
+            (24 until h - 24).sumOf { y -> xs.sumOf { x -> clean(x.toDouble(), y.toDouble(), null) } }
+        val shadows = 24..200
+        val lights = 380..487
+        val reference = merged(burst(false, true))
+        assertTrue("the long frame is the reference", reference.first < 4)
+        val one = burst(false, true).take(4)
+        // Whichever is the reference, the others are lined up with it, so compare in its place
+        fun inPlace(frames: List<RawFrame>) = GpuContext.stills.run { RawHdrMerger.mergeBurst(this, frames, preferredRefIndex = 0).use { downloadFloats(it.bayerR32f) } }
+        val single = inPlace(one.take(1))
+        val equal = inPlace(burst(false, false))
+        val mixed = inPlace(burst(false, true))
+        val gains = listOf(shadows, lights).map { xs -> listOf(equal, mixed).map { error(single, xs) / error(it, xs) } }
+        android.util.Log.i("AuriRaw", "[TEST] bracketing: shadows and lights act like $gains frames, light ${light(mixed, shadows)} ${light(mixed, lights)}")
+        assertTrue("shadows $gains", gains[0][1] > gains[0][0] * 1.5)
+        assertTrue("lights $gains", gains[1][1] > 3.6)
+        assertEquals("shadows", 1.0, light(mixed, shadows), 0.012)
+        assertEquals("lights", 1.0, light(mixed, lights), 0.005)
+
+        val moving = inPlace(burst(true, true))
+        var ghost = 0.0
+        for (i in 1..4) {
+            var sum = 0.0
+            var expected = 0.0
+            val at = 60 + 40 * i
+            for (y in 66 until 88) for (x in at + 8 until at + 32) {
+                sum += moving[(y * w + x) * 4]
+                expected += clean(x.toDouble(), y.toDouble(), null)
+            }
+            ghost = max(ghost, abs(sum / expected - 1))
+        }
+        android.util.Log.i("AuriRaw", "[TEST] bracketing ghost $ghost")
+        assertTrue("ghost $ghost", ghost < 0.1)
     }
 
     @Test

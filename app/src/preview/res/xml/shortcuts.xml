@@ -1,0 +1,42 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="xpan"
+        android:icon="@drawable/ic_shortcut_xpan"
+        android:shortcutShortLabel="@string/shortcut_xpan"
+        android:shortcutLongLabel="@string/shortcut_xpan_long">
+        <intent
+            android:action="com.auri.camera.action.XPAN"
+            android:targetPackage="com.auri.preview"
+            android:targetClass="com.auri.camera.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="hq"
+        android:icon="@drawable/ic_shortcut_hq"
+        android:shortcutShortLabel="@string/shortcut_hq"
+        android:shortcutLongLabel="@string/shortcut_hq_long">
+        <intent
+            android:action="com.auri.camera.action.HQ"
+            android:targetPackage="com.auri.preview"
+            android:targetClass="com.auri.camera.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="night"
+        android:icon="@drawable/ic_shortcut_night"
+        android:shortcutShortLabel="@string/shortcut_night"
+        android:shortcutLongLabel="@string/shortcut_night_long">
+        <intent
+            android:action="com.auri.camera.action.NIGHT"
+            android:targetPackage="com.auri.preview"
+            android:targetClass="com.auri.camera.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="long"
+        android:icon="@drawable/ic_shortcut_long"
+        android:shortcutShortLabel="@string/shortcut_long"
+        android:shortcutLongLabel="@string/shortcut_long_long">
+        <intent
+            android:action="com.auri.camera.action.LONG_EXPOSURE"
+            android:targetPackage="com.auri.preview"
+            android:targetClass="com.auri.camera.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -714,6 +714,14 @@ object CiOps {
         return out
     }
 
+    /** An 8-bit copy without steps in smooth areas, for finished photos; [input] begins at row [y0] of the photo. */
+    fun dither(gpu: Gpu, input: GpuImage, y0: Int = 0): GpuImage {
+        val out = gpu.image(input.width, input.height, Fmt.RGBA8, linear = input.linear)
+        gpu.dispatch("dither.comp", listOf(out), listOf(input)) { int("uY0", y0) }
+        gpu.barrier()
+        return out
+    }
+
     /**
      * Extracts a rectangular crop `[x, x + width) × [y, y + height)` (top-left origin) into a new
      * pooled [Fmt.RGBA16F] [GpuImage].

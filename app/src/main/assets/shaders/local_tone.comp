@@ -1,0 +1,46 @@
+#version 310 es
+// Applies LocalTone's "a times the stops plus b" to an sRGB picture.
+precision highp float;
+precision highp int;
+precision highp image2D;
+precision highp sampler2D;
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform highp sampler2D uSrc;
+layout(binding = 1) uniform highp sampler2D uGrid;  // filtered: a, b
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform int uY0;        // row of the photo at which uSrc begins
+uniform float uBlock;   // pixels per place of the grid
+uniform float uFloor;
+
+vec4 tone(vec4 v, vec2 fit) {
+    vec4 light = mix(v / 12.92, pow((v + 0.055) / 1.055, vec4(2.4)), step(vec4(0.04045), v));
+    light = clamp(exp2(fit.x * log2(light + uFloor) + fit.y) - uFloor, 0.0, 1.0);
+    return mix(light * 12.92, 1.055 * pow(max(light, vec4(1e-7)), vec4(1.0 / 2.4)) - 0.055, step(vec4(0.0031308), light));
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(uOut);
+    if (gid.x >= size.x || gid.y >= size.y) {
+        return;
+    }
+    vec4 src = texelFetch(uSrc, gid, 0);
+    vec3 c = clamp(src.rgb, 0.0, 1.0);
+    vec2 uv = (vec2(gid.x, gid.y + uY0) + 0.5) / (uBlock * vec2(textureSize(uGrid, 0)));
+    float most = max(c.r, max(c.g, c.b));
+    float least = min(c.r, min(c.g, c.b));
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec4 t = tone(vec4(c, y), textureLod(uGrid, uv, 0.0).xy);
+    // By brightness: colours keep their strength
+    vec3 even = c * (t.a / max(y, 1e-4));
+    float top = max(even.r, max(even.g, even.b));
+    if (top > 1.0) {
+        even = mix(vec3(t.a), even, clamp((1.0 - t.a) / max(top - t.a, 1e-4), 0.0, 1.0));
+    }
+    // By channel, as film and camera curves do: colours gain with the contrast. Too much for what is strong already
+    float strong = smoothstep(0.35, 0.75, (most - least) / max(most, 0.02));
+    imageStore(uOut, gid, vec4(mix(t.rgb, even, strong), src.a));
+}
