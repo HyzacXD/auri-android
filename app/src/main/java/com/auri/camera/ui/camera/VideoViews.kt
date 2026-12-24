@@ -183,6 +183,8 @@ internal fun VideoSheet(vm: CameraViewModel, height: Dp, modifier: Modifier) =
                 plan?.cut?.let { c ->
                     Note("${c.film.long} × ${c.film.short}. " + when {
                         plan.whole -> "Uses the full height of the sensor."
+                        p.shape.wantsSensor && v.offer.whole[plan.size]?.any { it < plan.fps } == true ->
+                            "Cut from 16:9 at ${plan.fps}. At ${v.offer.whole.getValue(plan.size!!).filter { it < plan.fps }.max()} it uses the full height of the sensor."
                         p.shape.wantsSensor -> "Cut from 16:9: this lens is not fast enough for the full sensor at ${plan.fps}."
                         p.shape == VideoShape.WIDE -> "The full width of the sensor."
                         else -> "The full width of the sensor, less height."

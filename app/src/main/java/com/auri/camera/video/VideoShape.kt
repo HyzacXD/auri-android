@@ -25,7 +25,17 @@ enum class VideoShape(val label: String, val title: String, val ratio: Double) {
 }
 
 /** Long and short side in pixels. */
-data class Pixels(val long: Int, val short: Int)
+data class Pixels(val long: Int, val short: Int) {
+    companion object {
+        /**
+         * The 4:3 picture for films about as wide as [s], out of [sizes] with the shortest time between two frames in ns (0 = not told).
+         * One that reaches 30 a second comes before one nearer in width: a vivo X300 Pro gives 4096x3072 at 30, but 4032x3024 at 20.
+         */
+        fun whole(sizes: Map<Pixels, Long>, s: VideoSize): Pixels? = sizes.keys
+            .filter { it.long in (if (s == VideoSize.UHD) 3200..4160 else 1440..2100) && kotlin.math.abs(it.long * 3.0 / it.short / 4 - 1) < 0.01 && it.long % 2 == 0 && it.short % 2 == 0 }
+            .minWithOrNull(compareBy({ sizes.getValue(it) > 1.02e9 / 30 }, { kotlin.math.abs(it.long - s.long) }))
+    }
+}
 
 /** The middle of the camera's picture that becomes the film, and the film's own size. */
 data class VideoCut(val stream: Pixels, val part: Pixels, val film: Pixels) {

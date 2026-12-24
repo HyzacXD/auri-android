@@ -123,9 +123,10 @@ class CameraTraits(val id: String, val chars: CameraCharacteristics, listed: Boo
     private fun videoSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)?.find { it.width == s.long && it.height == s.short }
 
     /** The sensor's own shape, about as wide as [s]. */
-    private fun wholeSize(s: VideoSize) = map?.getOutputSizes(SurfaceTexture::class.java)
-        ?.filter { it.width in (if (s == VideoSize.UHD) 3200..4160 else 1440..2100) && abs(it.width * 3.0 / it.height / 4 - 1) < 0.01 && it.width % 2 == 0 && it.height % 2 == 0 }
-        ?.minByOrNull { abs(it.width - s.long) }
+    private fun wholeSize(s: VideoSize): Size? {
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: return null
+        return Pixels.whole(sizes.associate { Pixels(it.width, it.height) to map.getOutputMinFrameDuration(SurfaceTexture::class.java, it) }, s)?.let { Size(it.long, it.short) }
+    }
 
     /** The stream for video of [s]; without one, the largest wide picture the camera has. */
     fun videoStream(s: VideoSize?, whole: Boolean = false): Size = (if (whole) s?.let(::wholeSize) else null) ?: s?.let(::videoSize)

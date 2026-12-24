@@ -131,4 +131,19 @@ class VideoRulesTest {
         assertEquals("the upper edge of the film", 0.1f + 0.8f * (1 - v) / 2, p.inFrame(0f, v), 1e-5f)
         for (x in listOf(0f, 0.3f, 1f)) assertEquals(x, p.inView(p.inFrame(x, v), v), 1e-5f)
     }
+
+    @Test
+    fun theWholeSensorComesInASizeThatIsFastEnough() {
+        fun ms(vararg sizes: Triple<Int, Int, Double>) = sizes.associate { (w, h, t) -> Pixels(w, h) to (t * 1e6).toLong() }
+        // What a vivo X300 Pro lists for its main lens
+        val vivo = ms(
+            Triple(4096, 3072, 33.333333), Triple(4080, 3072, 33.333333), Triple(4032, 3024, 50.0), Triple(3840, 2160, 16.666666), Triple(3264, 2448, 33.333333),
+            Triple(1920, 1440, 33.333333), Triple(1920, 1080, 16.666666), Triple(1440, 1080, 33.333333)
+        )
+        assertEquals(Pixels(4080, 3072), Pixels.whole(vivo, VideoSize.UHD))
+        assertEquals(Pixels(1920, 1440), Pixels.whole(vivo, VideoSize.HD))
+        assertEquals("the nearest if all are slow", Pixels(4032, 3024), Pixels.whole(ms(Triple(4096, 3072, 50.0), Triple(4032, 3024, 50.0)), VideoSize.UHD))
+        assertEquals("speed not told", Pixels(4000, 3000), Pixels.whole(ms(Triple(4000, 3000, 0.0), Triple(4096, 3072, 0.0)), VideoSize.UHD))
+        assertNull(Pixels.whole(ms(Triple(3840, 2160, 16.0)), VideoSize.UHD))
+    }
 }
