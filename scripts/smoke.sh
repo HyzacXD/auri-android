@@ -18,7 +18,7 @@ saved() { a shell content query --uri content://media/external/images/media --pr
 wait_for() { for _ in $(seq 90); do [ "$(saved)" -ge "$1" ] && break; sleep 1; done; }
 mode() { a shell am start -a "com.auri.camera.action.$1" -n $app/com.auri.camera.MainActivity >/dev/null; sleep 3; tap 500 859; sleep "$2"; shot "$1"; }
 a shell am start -W -n $app/com.auri.camera.MainActivity | grep -E 'Status|TotalTime'
-sleep 5; shot intro; tap 900 37; sleep 7; shot tour; tap 870 617; sleep 2; shot camera
+sleep 5; shot intro; tap 900 84; sleep 7; shot tour; tap 870 617; sleep 2; shot camera
 tap 500 859; wait_for 1; mode HQ 2; wait_for 2; mode NIGHT 2; wait_for 3
 tap 200 859; sleep 6; shot lab
 photos=$(saved)
