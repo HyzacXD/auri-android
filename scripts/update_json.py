@@ -3,6 +3,7 @@
 
 "release" is finished versions only (tag v1.0.0, v1.1), for the Main channel. "dev" is everything else, such as betas.
 "alpha" is for apps up to 1.0.0-beta4, which know no channels.
+Auri Preview (tag preview-...) is another app and is never offered.
 
 Needs the GitHub CLI and GH_REPO (owner/name). Usage: scripts/update_json.py > update.json
 """
@@ -36,6 +37,8 @@ for r in api("releases?per_page=30"):  # newest first
     # A mistake in either place must not send a beta to everybody
     finished = re.fullmatch(r"v\d+(\.\d+)*", r["tag_name"]) and not r["prerelease"]
     kinds = ["release"] if finished else ["dev", "alpha"] if "alpha" in r["tag_name"] else ["dev"]
+    if "preview" in r["tag_name"].lower():
+        continue
     if r["draft"] or all(found[k] for k in kinds) or not any(a["name"].endswith(".apk") for a in r["assets"]):
         continue
     e = entry(r)
