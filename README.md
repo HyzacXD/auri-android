@@ -11,6 +11,7 @@
 - **HQ, HQ RAW and Ultra Pixel:** several frames merged for more detail. Ultra Pixel merges RAW frames into a photo of twice the width and height where the lens offers RAW.
 - **Night:** a merged stack, cleaned by a neural network on the NPU, the GPU or the processor, whichever works on the phone.
 - **Long Exposure and Double Exposure:** neon trails, silky water, light painting, star trails and more.
+- **Video (beta):** up to 4K and 60 fps with your look, or as S-Log3, V-Log, Apple Log, LogC3 and HLG, in 10 bits where the phone allows it. With stabilisation, noise reduction, focus tracking and portrait video.
 - **Virtual Aperture:** an ƒ-stop ruler with 15 bokeh styles and sunstars.
 - **Light:** Authentic Lighting keeps natural light and shadow; Ultra HDR lets highlights glow on HDR screens (Android 14 or later).
 - **RAW:** Process Zero, HQ RAW, or RAW HDR+ for every photo (Settings → Advanced), with an optional DNG.
@@ -20,6 +21,10 @@
 
 What a phone can do depends on what its maker lets other apps use: RAW, manual exposure, single lenses and the full sensor resolution may be missing.
 Settings → System → "Camera & Iro Capabilities" shows what Auri found.
+
+## Permissions
+
+The camera, and the microphone for the sound of videos: Auri asks for it when you first open the video mode. Without it videos are silent. Sound is recorded only while a video is.
 
 ## Going online
 
@@ -50,6 +55,7 @@ source scripts/env.sh
 gradle :app:assembleRelease -Pauri.phoneOnly   # app/build/outputs/apk/release
 gradle :app:testDebugUnitTest
 emu_test <class>                   # instrumented tests of one class, only ever on emulator-5554
+scripts/test_video.sh              # the video mode: rules, GPU, files, camera and screen
 scripts/test_all.sh                # all of them on fresh emulators, about an hour
 scripts/blur_bench.py              # Virtual Aperture's shaders on the computer, in seconds
 ```

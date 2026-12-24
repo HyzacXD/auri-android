@@ -15,8 +15,8 @@ android {
         applicationId = "com.auri.camera"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20014
-        versionName = "1.2.0-beta2"
+        versionCode = 20015
+        versionName = "1.2.0-beta3"
         // Decides which file of a release is an update for this app
         buildConfigField("boolean", "SNAPDRAGON", providers.gradleProperty("auri.snapdragon").isPresent.toString())
 
